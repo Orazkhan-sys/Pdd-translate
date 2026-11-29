@@ -1,0 +1,103 @@
+package com.example.pddtranslator
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+class MainActivity : Activity() {
+    private lateinit var statusView: TextView
+    private lateinit var modelStatusView: TextView
+    private lateinit var targetEdit: EditText
+    private fun prefs() = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+    private fun button(label: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.setOnClickListener { onClick() }
+        return b
+    }
+    private fun label(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+    }
+    private fun copy(text: String) {
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Лог пока пуст", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("pdd-log", text))
+        Toast.makeText(this, "Скопировано: " + text.length + " символов", Toast.LENGTH_SHORT).show()
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(pad, pad * 2, pad, pad)
+        statusView = TextView(this)
+        statusView.textSize = 15f
+        root.addView(statusView)
+        modelStatusView = TextView(this)
+        modelStatusView.textSize = 14f
+        root.addView(modelStatusView)
+        root.addView(button("Повторить загрузку модели перевода") {
+            TranslatorService.instance?.retryTranslationModel()
+            refresh()
+        })
+        root.addView(button("1. Открыть настройки доступности") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        root.addView(label("Найдите «PDD Переводчик» и включите. Если переключатель серый, разрешите ограниченные настройки приложения."))
+        root.addView(label("\n2. Пакет приложения, которое переводим:"))
+        targetEdit = EditText(this)
+        targetEdit.setSingleLine()
+        targetEdit.setText(prefs().getString("target", TranslatorService.DEFAULT_TARGET))
+        root.addView(targetEdit)
+        root.addView(button("Сохранить пакет") {
+            val v = targetEdit.text.toString().trim()
+            if (v.isNotEmpty()) {
+                prefs().edit().putString("target", v).apply()
+                refresh()
+            }
+        })
+        root.addView(label("После включения сервиса откройте Pinduoduo и вернитесь сюда, если перевод не появляется."))
+        val cb = CheckBox(this)
+        cb.text = "Красные рамки у текста без перевода"
+        cb.isChecked = prefs().getBoolean("debug", false)
+        cb.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("debug", checked).apply()
+        }
+        root.addView(cb)
+        root.addView(label("\n3. Лог (для отладки)"))
+        root.addView(button("Скопировать последний снимок") { copy(LogStore.last()) })
+        root.addView(button("Скопировать все снимки") { copy(LogStore.all()) })
+        root.addView(button("Очистить лог") { LogStore.clear(); refresh() })
+        root.addView(button("Обновить статус") { refresh() })
+        val scroll = ScrollView(this)
+        scroll.addView(root)
+        setContentView(scroll)
+    }
+    override fun onResume() { super.onResume(); refresh() }
+    private fun refresh() {
+        val on = TranslatorService.instance != null
+        val seen = LogStore.seenList()
+        modelStatusView.text = "Перевод: " + (TranslatorService.instance?.translationStatus()
+            ?: "Включите сервис доступности")
+        statusView.text = "Сервис: " + (if (on) "включён" else "выключен") +
+            "\nЦелевое приложение: " + prefs().getString("target", TranslatorService.DEFAULT_TARGET) +
+            "\nНедавно виденные приложения: " + (if (seen.isEmpty()) "—" else seen.joinToString(", ")) +
+            "\nСнимков в логе: " + LogStore.count()
+    }
+}
