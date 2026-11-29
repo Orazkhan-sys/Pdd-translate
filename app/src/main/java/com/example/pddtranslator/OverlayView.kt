@@ -34,52 +34,66 @@ class OverlayView(context: Context) : View(context) {
     }
 
     fun show(list: List<Item>) {
-        for (item in list) item.text?.let { item.layout = fit(it, item.rect) }
+        // Reuse StaticLayout for labels unchanged by asynchronous ML Kit results.
+        val previous = items.associateBy { Pair(it.rect, it.text) }
+        for (item in list) {
+            item.layout = previous[Pair(item.rect, item.text)]?.layout
+                ?: item.text?.let { fit(it, item.rect) }
+        }
         items = list
         invalidate()
     }
+
     fun clear() {
-        if (items.isNotEmpty()) { items = emptyList(); invalidate() }
+        if (items.isNotEmpty()) {
+            items = emptyList()
+            invalidate()
+        }
     }
-    private fun fit(text: String, r: Rect): StaticLayout {
-        val w = max(1, r.width() - (2f * pad).toInt())
-        val h = r.height()
-        var size = min(h * 0.75f, 18f * density)
+
+    private fun fit(text: String, rect: Rect): StaticLayout {
+        val width = max(1, rect.width() - (2f * pad).toInt())
+        val height = rect.height()
+        var size = min(height * 0.75f, 18f * density)
         val minSize = 9f * density
         var result: StaticLayout
         while (true) {
-            val p = TextPaint(Paint.ANTI_ALIAS_FLAG)
-            p.color = Color.rgb(30, 30, 30)
-            p.textSize = size
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = Color.rgb(30, 30, 30)
+            paint.textSize = size
             val last = size <= minSize
-            val b = StaticLayout.Builder.obtain(text, 0, text.length, p, w)
+            val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
             if (last) {
-                val fm = p.fontMetrics
-                val lines = max(1, (h / (fm.descent - fm.ascent)).toInt())
-                b.setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END)
+                val fm = paint.fontMetrics
+                val lines = max(1, (height / (fm.descent - fm.ascent)).toInt())
+                builder.setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END)
             }
-            result = b.build()
-            if (last || result.height <= h) break
+            result = builder.build()
+            if (last || result.height <= height) break
             size -= density
         }
         return result
     }
+
     override fun onDraw(canvas: Canvas) {
         getLocationOnScreen(loc)
-        val ox = loc[0].toFloat()
-        val oy = loc[1].toFloat()
+        val dx = loc[0].toFloat()
+        val dy = loc[1].toFloat()
         for (item in items) {
-            val r = RectF(item.rect.left - ox, item.rect.top - oy, item.rect.right - ox, item.rect.bottom - oy)
+            val rect = RectF(
+                item.rect.left - dx, item.rect.top - dy,
+                item.rect.right - dx, item.rect.bottom - dy
+            )
             val layout = item.layout
             if (layout != null) {
-                canvas.drawRoundRect(r, 4f * density, 4f * density, bgPaint)
-                canvas.drawRoundRect(r, 4f * density, 4f * density, borderPaint)
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, bgPaint)
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, borderPaint)
                 canvas.save()
-                canvas.translate(r.left + pad, r.top + (r.height() - layout.height) / 2f)
+                canvas.translate(rect.left + pad, rect.top + (rect.height() - layout.height) / 2f)
                 layout.draw(canvas)
                 canvas.restore()
-            } else if (debug) canvas.drawRect(r, outlinePaint)
+            } else if (debug) canvas.drawRect(rect, outlinePaint)
         }
     }
 }
