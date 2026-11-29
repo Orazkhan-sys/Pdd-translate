@@ -26,7 +26,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test and build v0.2.2 APK
+      - name: Test and build v0.2.3 APK
         run: gradle --no-daemon testDebugUnitTest assembleDebug
       - name: Upload installable APK
         uses: actions/upload-artifact@v4

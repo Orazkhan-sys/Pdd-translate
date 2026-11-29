@@ -30,7 +30,7 @@ class TranslatorService : AccessibilityService() {
         private const val SCROLL_SETTLE_MS = 240L
         private const val MAX_DEBOUNCE_MS = 750L
         private const val MODEL_REPAINT_MS = 65L
-        private const val WATCHDOG_MS = 1800L
+        private const val WATCHDOG_MS = 3500L
         private const val LOG_MIN_GAP_MS = 1500L
 
         @Volatile var instance: TranslatorService? = null
@@ -237,11 +237,17 @@ class TranslatorService : AccessibilityService() {
                 // A changed subtree can replace the entire page within the
                 // same Activity/window ID (e.g. navigating between PDD tabs).
                 val changes = event.contentChangeTypes
-                if (changes == 0 ||
-                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE) != 0) {
+                val affectsText = changes == 0 ||
+                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE) != 0 ||
+                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0 ||
+                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) != 0
+                if (affectsText) {
+                    // Text may change inside the same Activity and window ID.
+                    // Old overlay coordinates are invalid even if only a single
+                    // TextView changed.
                     invalidateViewport()
+                    if (!touchActive) scheduleScan(CONTENT_SETTLE_MS, true)
                 }
-                if (!touchActive) scheduleScan(CONTENT_SETTLE_MS, true)
             }
         }
     }
@@ -379,6 +385,11 @@ class TranslatorService : AccessibilityService() {
         visited++
         val rect = Rect()
         n.getBoundsInScreen(rect)
+        if (!n.isVisibleToUser || rect.isEmpty) return
+        // Do not traverse text outside the viewport. In lazy scrolling lists
+        // those nodes can retain obsolete positions after recycling.
+        val visibleRect = Rect(rect)
+        if (!visibleRect.intersect(clip)) return
 
         var childClip = clip
         if (n.isScrollable) {
@@ -391,10 +402,8 @@ class TranslatorService : AccessibilityService() {
             val text = n.text?.toString()?.trim() ?: ""
             val desc = n.contentDescription?.toString()?.trim() ?: ""
             if (text.isNotEmpty() || desc.isNotEmpty()) {
-                val visible = Rect(rect)
-                val intersected = visible.intersect(clip)
                 out.add(Row(
-                    depth, rect, if (intersected) visible else Rect(),
+                    depth, rect, Rect(visibleRect),
                     n.className?.toString()?.substringAfterLast('.') ?: "",
                     n.viewIdResourceName ?: "", text, desc, n.childCount
                 ))
