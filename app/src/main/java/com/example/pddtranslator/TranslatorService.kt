@@ -167,13 +167,13 @@ class TranslatorService : AccessibilityService() {
 
         val items = ArrayList<OverlayView.Item>()
         for (r in rows) {
-            val src = when {
-                r.text.isNotEmpty() -> r.text
-                r.children == 0 -> r.desc
-                else -> ""
-            }
-            if (src.isEmpty() || !Glossary.hasCjk(src)) continue
             if (r.vis.isEmpty() || r.vis.width() < 8 || r.vis.height() < 8) continue
+            // Accessibility contentDescription is often an ALT label for an image or
+            // gallery thumbnail, not text visually displayed on the screen.
+            val src = AccessibilityTextFilter.candidate(
+                r.text, r.desc, r.cls, r.id, r.children,
+                r.vis.width(), r.vis.height(), resources.displayMetrics.density
+            ) ?: continue
             val translation = smartTranslator?.translate(src) ?: Glossary.translate(src)
             if (r.children > 0 && rows.any { other ->
                     val childText = if (other.text.isNotEmpty()) other.text else other.desc
