@@ -26,11 +26,24 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test and build v0.3.0 APK
+      - name: Restore signing key (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pdd.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/pdd.jks" >> "$GITHUB_ENV"
+            echo "Using the fixed signing key"
+          else
+            echo "No signing secret: using a random debug key"
+          fi
+      - name: Test and build APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: gradle --no-daemon testDebugUnitTest assembleDebug
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: PDD-Translator-v0.3.0-NoOCR-APK
+          name: PDD-Translator-v0.4.0-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
