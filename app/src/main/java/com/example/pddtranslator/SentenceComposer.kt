@@ -24,7 +24,7 @@ object SentenceComposer {
     private fun nextOnLine(a: Part, b: Part, dp: Float): Boolean {
         val overlap = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
         return overlap >= minOf(a.bottom - a.top, b.bottom - b.top) * 0.65f &&
-            b.left - a.right in (-2f * dp)..(12f * dp)
+            (b.left - a.right).toFloat() in (-2f * dp)..(12f * dp)
     }
 
     /** Only an unfinished line ending in a continuation mark may absorb the next line. */
@@ -34,7 +34,7 @@ object SentenceComposer {
             b.source.count { it in '\u4e00'..'\u9fff' } >= 4 &&
             Glossary.translate(a.source) == null && Glossary.translate(b.source) == null &&
             abs(a.left - b.left) <= 12f * dp &&
-            b.top - a.bottom in (-1f * dp)..(12f * dp) &&
+            (b.top - a.bottom).toFloat() in (-1f * dp)..(12f * dp) &&
             maxOf(a.right, b.right) - minOf(a.left, b.left) <= width * 0.98f
     }
 

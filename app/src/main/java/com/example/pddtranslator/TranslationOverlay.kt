@@ -18,7 +18,7 @@ import android.widget.TextView
 /** A pass-through drawing surface and a separate, small touch target for the bilingual reader. */
 internal class TranslationOverlay(private val context: Context, private val onReader: () -> Unit) {
     data class Entry(val rect: Rect, val source: String, val russian: String?, val machine: Boolean, val failed: Boolean)
-    private val wm = context.getSystemService(WindowManager::class.java)
+    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
     private fun white(radius: Int) = GradientDrawable().apply {
@@ -30,7 +30,6 @@ internal class TranslationOverlay(private val context: Context, private val onRe
         PixelFormat.TRANSLUCENT
     ).apply {
         this.gravity = gravity
-        flags = flags or WindowManager.LayoutParams.FLAG_SECURE
     }
 
     private val drawing = OverlayView(context).apply {
