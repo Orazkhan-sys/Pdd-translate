@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
@@ -19,6 +21,14 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var modelStatusView: TextView
     private lateinit var targetEdit: EditText
+    private val handler = Handler(Looper.getMainLooper())
+    private val ticker = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
     private fun prefs() = getSharedPreferences("cfg", Context.MODE_PRIVATE)
     private fun button(label: String, onClick: () -> Unit): Button {
         val b = Button(this)
@@ -81,15 +91,22 @@ class MainActivity : Activity() {
         }
         root.addView(cb)
         root.addView(label("\n3. Лог (для отладки)"))
+        root.addView(label("В логе бывают текст экрана оформления заказа, адрес и имя. Не публикуйте его, отправляйте только тем, кому доверяете."))
         root.addView(button("Скопировать последний снимок") { copy(LogStore.last()) })
         root.addView(button("Скопировать все снимки") { copy(LogStore.all()) })
-        root.addView(button("Очистить лог") { LogStore.clear(); refresh() })
-        root.addView(button("Обновить статус") { refresh() })
+        root.addView(button("Очистить лог и счётчики событий") { LogStore.clear(); refresh() })
         val scroll = ScrollView(this)
         scroll.addView(root)
         setContentView(scroll)
     }
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() {
+        super.onResume()
+        handler.post(ticker)
+    }
+    override fun onPause() {
+        handler.removeCallbacks(ticker)
+        super.onPause()
+    }
     private fun refresh() {
         val on = TranslatorService.instance != null
         val seen = LogStore.seenList()
@@ -98,6 +115,7 @@ class MainActivity : Activity() {
         statusView.text = "Сервис: " + (if (on) "включён" else "выключен") +
             "\nЦелевое приложение: " + prefs().getString("target", TranslatorService.DEFAULT_TARGET) +
             "\nНедавно виденные приложения: " + (if (seen.isEmpty()) "—" else seen.joinToString(", ")) +
-            "\nСнимков в логе: " + LogStore.count()
+            "\nСнимков в логе: " + LogStore.count() +
+            "\nСобытия Pinduoduo: " + LogStore.eventSummary()
     }
 }

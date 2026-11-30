@@ -16,11 +16,18 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Translates Pinduoduo's visible Accessibility text. An overlay is tied to the
  * CURRENT window and viewport: it is invalidated immediately on navigation
  * and scroll rather than moving old translated labels onto a different page.
+ *
+ * The accessibility tree is walked on a background thread (every node access is a call into
+ * the Pinduoduo process); results are applied on the main thread only if nothing was
+ * invalidated while the walk was running.
  */
 class TranslatorService : AccessibilityService() {
     companion object {
@@ -53,7 +60,18 @@ class TranslatorService : AccessibilityService() {
         val source: String,
         val groupId: Int,
         val isTextNode: Boolean,
-        val clickable: Boolean
+        val clickable: Boolean,
+        val growTo: Int
+    )
+    private class WalkState {
+        var visited = 0
+        var nextGroup = 0
+    }
+    private class ScanResult(
+        val windowId: Int,
+        val rows: List<Row>,
+        val composed: List<Placement>,
+        val anchors: Set<String>
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -61,6 +79,7 @@ class TranslatorService : AccessibilityService() {
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     private var overlay: OverlayView? = null
     private var translator: SmartTranslator? = null
+    private var worker: ExecutorService? = null
 
     private var pendingScan = false
     private var firstQueuedAt = 0L
@@ -75,11 +94,16 @@ class TranslatorService : AccessibilityService() {
     private var lastFrameCount = -1
     private var lastLogHash = 0
     private var lastLogTime = 0L
-    private var visited = 0
-    private var nextGroup = 0
     private val frameGuard = SceneGuard()
     private val sceneDigits = Regex("[0-9]+")
     private var lastScrollEventAt = 0L
+
+    // Background scanning state. scanGeneration changes whenever the viewport is invalidated,
+    // which makes any scan that is still running stale.
+    private var scanGeneration = 0
+    private var scanRunning = false
+    // After a scroll has stopped the page is the same page: accept its first stable scan at once.
+    private var trustNextScan = false
 
     private val scanTick = Runnable {
         pendingScan = false
@@ -104,6 +128,7 @@ class TranslatorService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        worker = Executors.newSingleThreadExecutor()
         translator = SmartTranslator { scheduleCachedPaint() }.also { it.start() }
         val view = OverlayView(this)
         val lp = WindowManager.LayoutParams(
@@ -141,6 +166,9 @@ class TranslatorService : AccessibilityService() {
         pendingScan = false
         watcherActive = false
         invalidateViewport()
+        worker?.shutdownNow()
+        worker = null
+        scanRunning = false
         removeOverlay()
         translator?.close()
         translator = null
@@ -170,9 +198,10 @@ class TranslatorService : AccessibilityService() {
     /**
      * Stop rendering as soon as anything moves or a new page is requested.
      * Clear translator's pending queue so stale ML Kit completions cannot
-     * repaint text from the previous page.
+     * repaint text from the previous page. Also makes a running scan stale.
      */
     private fun invalidateViewport() {
+        scanGeneration++
         handler.removeCallbacks(paintTick)
         placements = emptyList()
         lastFrameCount = -1
@@ -195,6 +224,7 @@ class TranslatorService : AccessibilityService() {
     private fun leaveTarget() {
         invalidateViewport()
         touchActive = false
+        trustNextScan = false
         targetWindowId = -1
         handler.removeCallbacks(scanTick)
         handler.removeCallbacks(watcherTick)
@@ -208,27 +238,13 @@ class TranslatorService : AccessibilityService() {
         val pkg = event.packageName?.toString()
         val isTarget = pkg == target()
 
-        // Window changes are not the same as window STATE changes on Android.
-        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            val activeRoot = rootInActiveWindow
-            val activeId = activeRoot?.windowId ?: -1
-            val stillSameWindow = activeRoot?.packageName?.toString() == target() &&
-                activeId == targetWindowId && targetWindowId != -1
-            // Accessibility overlays themselves can generate window events.
-            // Repainting on those self-induced events causes a blink loop.
-            if (stillSameWindow) return
-            invalidateViewport()
-            if (activeRoot?.packageName?.toString() == target()) {
-                touchActive = false
-                scheduleScan(NAVIGATION_SETTLE_MS, true)
-            } else leaveTarget()
-            return
-        }
-
         // Some devices report touch end with no application package.
-        if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END && touchActive) {
-            touchActive = false
-            if (now() - lastScrollEventAt < 900L) scheduleScan(SCROLL_SETTLE_MS, true)
+        if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
+            LogStore.countEvent("touchEnd")
+            if (touchActive) {
+                touchActive = false
+                if (now() - lastScrollEventAt < 900L) scheduleScan(SCROLL_SETTLE_MS, true)
+            }
             return
         }
 
@@ -236,9 +252,10 @@ class TranslatorService : AccessibilityService() {
             if (pkg != null && pkg != packageName && pkg != "com.android.systemui")
                 LogStore.seen(pkg)
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                // A new app/dialog may become active without a WINDOWS_CHANGED
-                // event. Do not leave its screen covered by Pinduoduo labels.
+                // A new app/dialog may become active. Do not leave its screen covered
+                // by Pinduoduo labels.
                 invalidateViewport()
+                trustNextScan = false
                 if (isTargetActive()) scheduleScan(NAVIGATION_SETTLE_MS, true)
                 else leaveTarget()
             }
@@ -248,40 +265,59 @@ class TranslatorService : AccessibilityService() {
 
         when (type) {
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
-                // Tapping must not erase all translations. We only hide them
-                // when real scrolling/navigation is observed.
+                LogStore.countEvent("touchStart")
                 touchActive = true
                 touchStartedAt = now()
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                LogStore.countEvent("scroll")
                 lastMovementAt = now()
                 lastScrollEventAt = lastMovementAt
                 invalidateViewport()
+                trustNextScan = true
                 scheduleScan(SCROLL_SETTLE_MS, true)
             }
-            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                // Tapping must not erase translations: only rescan. If the tap changed the
+                // page, the scene guard hides the old frame.
+                LogStore.countEvent("click")
+                if (!touchActive) scheduleScan(CONTENT_SETTLE_MS, true)
+            }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                LogStore.countEvent("window")
+                trustNextScan = false
                 invalidateViewport()
                 scheduleScan(NAVIGATION_SETTLE_MS, true)
             }
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                // A changed subtree can replace the entire page within the
-                // same Activity/window ID (e.g. navigating between PDD tabs).
-                val changes = event.contentChangeTypes
-                val affectsText = changes == 0 ||
-                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE) != 0 ||
-                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0 ||
-                    (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) != 0
-                if (affectsText) {
-                    // PDD refreshes timers and dynamic labels constantly.
-                    // Do NOT clear on ordinary text/content events: that is the
-                    // source of the flashing overlay in v0.2.3.
-                    // The next snapshot is compared with the accepted scene
-                    // and atomically replaces the old translation frame.
-                    if (!touchActive) scheduleScan(CONTENT_SETTLE_MS, true)
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> onContentChanged(event)
+        }
+    }
+
+    private fun onContentChanged(event: AccessibilityEvent) {
+        // A changed subtree can replace the entire page within the same window,
+        // so unknown or structural changes always lead to a rescan.
+        val changes = event.contentChangeTypes
+        val affectsText = changes == 0 ||
+            (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE) != 0 ||
+            (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0 ||
+            (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) != 0
+        if (!affectsText) return
+
+        // Timers and counters tick several times per second. If only the text of a node
+        // without ideographs changed, nothing we translate can have changed.
+        if (changes == AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) {
+            val source = event.source
+            if (source != null) {
+                val text = source.text?.toString() ?: ""
+                val desc = source.contentDescription?.toString() ?: ""
+                if (TextTickFilter.ignorable(true, text, desc)) {
+                    LogStore.countEvent("tickIgnored")
+                    return
                 }
             }
         }
+        LogStore.countEvent("content")
+        if (!touchActive) scheduleScan(CONTENT_SETTLE_MS, true)
     }
 
     private fun ensureWatchdog() {
@@ -324,25 +360,46 @@ class TranslatorService : AccessibilityService() {
             scheduleScan(SCROLL_SETTLE_MS - timeSinceMotion, true)
             return
         }
+        // Only one tree walk at a time; look again right after it finishes.
+        if (scanRunning) {
+            scheduleScan(120L, true)
+            return
+        }
 
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != target()) {
             leaveTarget()
             return
         }
-
         if (root.windowId != targetWindowId && targetWindowId != -1) invalidateViewport()
         targetWindowId = root.windowId
 
+        val executor = worker ?: return
+        val generation = scanGeneration
+        val density = resources.displayMetrics.density
+        scanRunning = true
+        try {
+            executor.execute {
+                val result = try {
+                    computeScan(root, density)
+                } catch (e: Exception) {
+                    null
+                }
+                handler.post { applyScan(result, generation) }
+            }
+        } catch (e: RejectedExecutionException) {
+            scanRunning = false
+        }
+    }
+
+    /** Runs on the worker thread: only reads the tree and does pure computation. */
+    private fun computeScan(root: AccessibilityNodeInfo, density: Float): ScanResult {
         val screenClip = Rect()
         root.getBoundsInScreen(screenClip)
         val rows = ArrayList<Row>()
-        visited = 0
-        nextGroup = 0
-        walk(root, 0, screenClip, rows)
+        walk(root, 0, screenClip, rows, WalkState())
 
         val candidates = ArrayList<Pair<Row, String>>()
-        val density = resources.displayMetrics.density
         for (row in rows) {
             if (row.vis.isEmpty() || row.vis.width() < 8 || row.vis.height() < 8)
                 continue
@@ -353,8 +410,7 @@ class TranslatorService : AccessibilityService() {
             candidates.add(Pair(row, source))
         }
 
-        // Deduplicate parent/child labels by matching only candidates with the
-        // same text. Avoid the old O(all-nodes²) scan for every potential label.
+        // Deduplicate parent/child labels by matching only candidates with the same text.
         val groups = candidates.groupBy { it.second }
         val nextPlacements = ArrayList<Placement>()
         val exactSeen = HashSet<String>()
@@ -370,8 +426,13 @@ class TranslatorService : AccessibilityService() {
             nextPlacements.add(Placement(
                 Rect(rect), source, row.groupId,
                 row.cls.contains("TextView", ignoreCase = true),
-                row.clickable
+                row.clickable, rect.bottom
             ))
+        }
+
+        // Everything with text is an obstacle for labels that need to grow downward.
+        val obstacles = rows.filter { !it.vis.isEmpty() }.map {
+            GrowLimit.Box(it.vis.left, it.vis.top, it.vis.right, it.vis.bottom)
         }
 
         // Group only long, adjacent fragments that share a layout container.
@@ -384,13 +445,15 @@ class TranslatorService : AccessibilityService() {
                 )
             }, density, screenClip.width()
         ).map {
-            Placement(Rect(it.left, it.top, it.right, it.bottom),
-                it.source, -1, true, false)
+            val grow = GrowLimit.compute(
+                GrowLimit.Box(it.left, it.top, it.right, it.bottom),
+                Glossary.cjkCount(it.source), obstacles, screenClip.bottom
+            )
+            Placement(Rect(it.left, it.top, it.right, it.bottom), it.source, -1, true, false, grow)
         }
 
-        // A new tab can reuse the SAME Activity/window ID; Android often
-        // briefly exposes both old and new views during animated transitions.
-        // Require a second stable hierarchy before showing a changed page.
+        // A new tab can reuse the SAME Activity/window ID; Android often briefly exposes both
+        // old and new views during animated transitions.
         val anchors = rows.asSequence()
             .filter { it.text.length >= 3 && !it.vis.isEmpty() }
             .sortedWith(compareBy<Row> { it.vis.top }.thenBy { it.vis.left })
@@ -399,17 +462,39 @@ class TranslatorService : AccessibilityService() {
                 "${it.vis.left / 12}:${it.vis.top / 16}:" +
                     it.text.replace(sceneDigits, "#").trim().take(56)
             }.toSet()
-        val decision = frameGuard.observe(anchors, now())
+        return ScanResult(root.windowId, rows, composed, anchors)
+    }
+
+    /** Main thread: accept or reject a finished scan and paint. */
+    private fun applyScan(result: ScanResult?, generation: Int) {
+        scanRunning = false
+        if (translator == null) return
+        // Failed scan: the watchdog will try again. Stale scan: whatever invalidated the
+        // viewport has already scheduled a fresh scan.
+        if (result == null) {
+            ensureWatchdog()
+            return
+        }
+        if (generation != scanGeneration) return
+
+        // Requiring a second stable hierarchy keeps old and new pages from being mixed.
+        // After a scroll the page is known to be the same, so no extra settle is needed.
+        val decision = if (trustNextScan) {
+            trustNextScan = false
+            frameGuard.trust(result.anchors)
+        } else {
+            frameGuard.observe(result.anchors, now())
+        }
         if (!decision.accept) {
             if (decision.hideOld) hideOldFrame()
             scheduleScan(decision.retryAfterMs)
             ensureWatchdog()
             return
         }
-        placements = composed
-        translator?.updateVisibleTexts(composed.map { it.source })
+        placements = result.composed
+        translator?.updateVisibleTexts(result.composed.map { it.source })
         paintCachedTranslations()
-        maybeLog(rows)
+        maybeLog(result.rows)
         ensureWatchdog()
     }
 
@@ -441,7 +526,7 @@ class TranslatorService : AccessibilityService() {
             val translation = translator?.lookup(placement.source)
                 ?: Glossary.translate(placement.source)
             if (translation != null) {
-                items.add(OverlayView.Item(placement.rect, translation))
+                items.add(OverlayView.Item(placement.rect, translation, placement.growTo))
             } else if (translator?.isFailed(placement.source) == true) {
                 items.add(OverlayView.Item(placement.rect, null))
             }
@@ -452,6 +537,7 @@ class TranslatorService : AccessibilityService() {
         for (item in items) {
             hash = hash * 31 + item.rect.hashCode()
             hash = hash * 31 + (item.text?.hashCode() ?: 0)
+            hash = hash * 31 + item.growTo
         }
         if (hash == lastFrameHash && items.size == lastFrameCount) return
         lastFrameHash = hash
@@ -460,13 +546,13 @@ class TranslatorService : AccessibilityService() {
         overlay?.show(items)
     }
 
-    /** Traverse only the visible layout (PDD uses long lazy lists). */
+    /** Traverse only the visible layout (PDD uses long lazy lists). Runs on the worker thread. */
     private fun walk(
         n: AccessibilityNodeInfo, depth: Int, clip: Rect,
-        out: MutableList<Row>, groupId: Int = 0
+        out: MutableList<Row>, st: WalkState, groupId: Int = 0
     ) {
-        if (depth > 60 || visited >= 5000) return
-        visited++
+        if (depth > 60 || st.visited >= 5000) return
+        st.visited++
         val rect = Rect()
         n.getBoundsInScreen(rect)
         if (!n.isVisibleToUser || rect.isEmpty) return
@@ -483,22 +569,20 @@ class TranslatorService : AccessibilityService() {
         }
 
         // Children of the same container may form one wrapped sentence.
-        val childGroup = if (n.childCount > 1) ++nextGroup else groupId
-        if (n.isVisibleToUser) {
-            val text = n.text?.toString()?.trim() ?: ""
-            val desc = n.contentDescription?.toString()?.trim() ?: ""
-            if (text.isNotEmpty() || desc.isNotEmpty()) {
-                out.add(Row(
-                    depth, rect, Rect(visibleRect),
-                    n.className?.toString()?.substringAfterLast('.') ?: "",
-                    n.viewIdResourceName ?: "", text, desc, n.childCount,
-                    groupId, n.isClickable
-                ))
-            }
+        val childGroup = if (n.childCount > 1) ++st.nextGroup else groupId
+        val text = n.text?.toString()?.trim() ?: ""
+        val desc = n.contentDescription?.toString()?.trim() ?: ""
+        if (text.isNotEmpty() || desc.isNotEmpty()) {
+            out.add(Row(
+                depth, rect, Rect(visibleRect),
+                n.className?.toString()?.substringAfterLast('.') ?: "",
+                n.viewIdResourceName ?: "", text, desc, n.childCount,
+                groupId, n.isClickable
+            ))
         }
         for (i in 0 until n.childCount) {
             val child = n.getChild(i) ?: continue
-            walk(child, depth + 1, childClip, out, childGroup)
+            walk(child, depth + 1, childClip, out, st, childGroup)
         }
     }
 

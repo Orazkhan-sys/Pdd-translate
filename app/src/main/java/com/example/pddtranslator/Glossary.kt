@@ -7,6 +7,7 @@ object Glossary {
     private val cjk = Regex("[\u4E00-\u9FFF]")
     private val spaces = Regex("\\s+")
     fun hasCjk(s: String): Boolean = cjk.containsMatchIn(s)
+    fun cjkCount(s: String): Int = cjk.findAll(s).count()
 
     private val exact: Map<String, String> = mapOf(
         "立即购买" to "Купить сейчас",

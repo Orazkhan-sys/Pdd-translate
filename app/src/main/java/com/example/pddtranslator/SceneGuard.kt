@@ -25,6 +25,16 @@ class SceneGuard(private val settleMs: Long = 220L) {
         return common.toDouble() / maxOf(1, maxOf(a.size, b.size))
     }
 
+    /**
+     * Accept a scene without the settle delay. Used after a scroll has already been quiet
+     * for a while, when the page itself is known to be the same.
+     */
+    fun trust(keys: Set<String>): Decision {
+        accepted = keys
+        staging = null
+        return Decision(true, false)
+    }
+
     /** Minor changes do not blank the overlay; major changes require settling. */
     fun observe(keys: Set<String>, at: Long): Decision {
         if (accepted != null && similarity(accepted!!, keys) >= 0.56) {
