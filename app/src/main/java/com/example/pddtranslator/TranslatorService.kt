@@ -25,12 +25,12 @@ import java.util.Locale
 class TranslatorService : AccessibilityService() {
     companion object {
         const val DEFAULT_TARGET = "com.xunmeng.pinduoduo"
-        private const val CONTENT_SETTLE_MS = 135L
-        private const val NAVIGATION_SETTLE_MS = 175L
+        private const val CONTENT_SETTLE_MS = 210L
+        private const val NAVIGATION_SETTLE_MS = 280L
         private const val SCROLL_SETTLE_MS = 240L
         private const val MAX_DEBOUNCE_MS = 750L
         private const val MODEL_REPAINT_MS = 65L
-        private const val WATCHDOG_MS = 3500L
+        private const val WATCHDOG_MS = 6000L
         private const val LOG_MIN_GAP_MS = 1500L
 
         @Volatile var instance: TranslatorService? = null
@@ -44,9 +44,17 @@ class TranslatorService : AccessibilityService() {
         val id: String,
         val text: String,
         val desc: String,
-        val children: Int
+        val children: Int,
+        val groupId: Int,
+        val clickable: Boolean
     )
-    private class Placement(val rect: Rect, val source: String)
+    private class Placement(
+        val rect: Rect,
+        val source: String,
+        val groupId: Int,
+        val isTextNode: Boolean,
+        val clickable: Boolean
+    )
 
     private val handler = Handler(Looper.getMainLooper())
     private val digits = Regex("[0-9]")
@@ -59,6 +67,7 @@ class TranslatorService : AccessibilityService() {
     private var scanDueAt = 0L
     private var lastMovementAt = 0L
     private var touchActive = false
+    private var touchStartedAt = 0L
     private var watcherActive = false
     private var targetWindowId = -1
     private var placements: List<Placement> = emptyList()
@@ -67,6 +76,10 @@ class TranslatorService : AccessibilityService() {
     private var lastLogHash = 0
     private var lastLogTime = 0L
     private var visited = 0
+    private var nextGroup = 0
+    private val frameGuard = SceneGuard()
+    private val sceneDigits = Regex("[0-9]+")
+    private var lastScrollEventAt = 0L
 
     private val scanTick = Runnable {
         pendingScan = false
@@ -166,6 +179,17 @@ class TranslatorService : AccessibilityService() {
         lastFrameHash = 0
         overlay?.clear()
         translator?.clearViewport()
+        frameGuard.reset()
+    }
+
+    /** Hide old translations without resetting the pending scene confirmation. */
+    private fun hideOldFrame() {
+        handler.removeCallbacks(paintTick)
+        placements = emptyList()
+        lastFrameCount = -1
+        lastFrameHash = 0
+        overlay?.clear()
+        translator?.clearViewport()
     }
 
     private fun leaveTarget() {
@@ -186,20 +210,25 @@ class TranslatorService : AccessibilityService() {
 
         // Window changes are not the same as window STATE changes on Android.
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            val activeRoot = rootInActiveWindow
+            val activeId = activeRoot?.windowId ?: -1
+            val stillSameWindow = activeRoot?.packageName?.toString() == target() &&
+                activeId == targetWindowId && targetWindowId != -1
+            // Accessibility overlays themselves can generate window events.
+            // Repainting on those self-induced events causes a blink loop.
+            if (stillSameWindow) return
             invalidateViewport()
-            if (isTargetActive()) {
+            if (activeRoot?.packageName?.toString() == target()) {
                 touchActive = false
                 scheduleScan(NAVIGATION_SETTLE_MS, true)
-            } else {
-                leaveTarget()
-            }
+            } else leaveTarget()
             return
         }
 
         // Some devices report touch end with no application package.
         if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END && touchActive) {
             touchActive = false
-            scheduleScan(SCROLL_SETTLE_MS, true)
+            if (now() - lastScrollEventAt < 900L) scheduleScan(SCROLL_SETTLE_MS, true)
             return
         }
 
@@ -219,12 +248,14 @@ class TranslatorService : AccessibilityService() {
 
         when (type) {
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
+                // Tapping must not erase all translations. We only hide them
+                // when real scrolling/navigation is observed.
                 touchActive = true
-                invalidateViewport()
-                // Wait for touch end before scanning, avoiding any work during drag.
+                touchStartedAt = now()
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 lastMovementAt = now()
+                lastScrollEventAt = lastMovementAt
                 invalidateViewport()
                 scheduleScan(SCROLL_SETTLE_MS, true)
             }
@@ -242,10 +273,11 @@ class TranslatorService : AccessibilityService() {
                     (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0 ||
                     (changes and AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) != 0
                 if (affectsText) {
-                    // Text may change inside the same Activity and window ID.
-                    // Old overlay coordinates are invalid even if only a single
-                    // TextView changed.
-                    invalidateViewport()
+                    // PDD refreshes timers and dynamic labels constantly.
+                    // Do NOT clear on ordinary text/content events: that is the
+                    // source of the flashing overlay in v0.2.3.
+                    // The next snapshot is compared with the accepted scene
+                    // and atomically replaces the old translation frame.
                     if (!touchActive) scheduleScan(CONTENT_SETTLE_MS, true)
                 }
             }
@@ -281,7 +313,12 @@ class TranslatorService : AccessibilityService() {
     }
 
     private fun scanCurrentScreen() {
-        if (touchActive) return
+        // Some OEMs drop TOUCH_INTERACTION_END. Never stay frozen forever.
+        if (touchActive && now() - touchStartedAt > 1500L) touchActive = false
+        if (touchActive) {
+            scheduleScan(180L, true)
+            return
+        }
         val timeSinceMotion = now() - lastMovementAt
         if (timeSinceMotion < SCROLL_SETTLE_MS) {
             scheduleScan(SCROLL_SETTLE_MS - timeSinceMotion, true)
@@ -301,6 +338,7 @@ class TranslatorService : AccessibilityService() {
         root.getBoundsInScreen(screenClip)
         val rows = ArrayList<Row>()
         visited = 0
+        nextGroup = 0
         walk(root, 0, screenClip, rows)
 
         val candidates = ArrayList<Pair<Row, String>>()
@@ -329,11 +367,47 @@ class TranslatorService : AccessibilityService() {
             val key = source + ":" + rect.left + "," + rect.top + "," +
                 rect.right + "," + rect.bottom
             if (!exactSeen.add(key)) continue
-            nextPlacements.add(Placement(Rect(rect), source))
+            nextPlacements.add(Placement(
+                Rect(rect), source, row.groupId,
+                row.cls.contains("TextView", ignoreCase = true),
+                row.clickable
+            ))
         }
 
-        placements = nextPlacements
-        translator?.updateVisibleTexts(nextPlacements.map { it.source })
+        // Group only long, adjacent fragments that share a layout container.
+        // Small independent buttons (price/size/buy) must remain separate.
+        val composed = SentenceComposer.compose(
+            nextPlacements.map {
+                SentenceComposer.Part(
+                    it.source, it.groupId, it.isTextNode, it.clickable,
+                    it.rect.left, it.rect.top, it.rect.right, it.rect.bottom
+                )
+            }, density, screenClip.width()
+        ).map {
+            Placement(Rect(it.left, it.top, it.right, it.bottom),
+                it.source, -1, true, false)
+        }
+
+        // A new tab can reuse the SAME Activity/window ID; Android often
+        // briefly exposes both old and new views during animated transitions.
+        // Require a second stable hierarchy before showing a changed page.
+        val anchors = rows.asSequence()
+            .filter { it.text.length >= 3 && !it.vis.isEmpty() }
+            .sortedWith(compareBy<Row> { it.vis.top }.thenBy { it.vis.left })
+            .take(90)
+            .map {
+                "${it.vis.left / 12}:${it.vis.top / 16}:" +
+                    it.text.replace(sceneDigits, "#").trim().take(56)
+            }.toSet()
+        val decision = frameGuard.observe(anchors, now())
+        if (!decision.accept) {
+            if (decision.hideOld) hideOldFrame()
+            scheduleScan(decision.retryAfterMs)
+            ensureWatchdog()
+            return
+        }
+        placements = composed
+        translator?.updateVisibleTexts(composed.map { it.source })
         paintCachedTranslations()
         maybeLog(rows)
         ensureWatchdog()
@@ -346,7 +420,14 @@ class TranslatorService : AccessibilityService() {
     }
 
     private fun paintCachedTranslations() {
-        if (touchActive || placements.isEmpty()) return
+        if (touchActive || !frameGuard.hasAcceptedScene()) return
+        if (placements.isEmpty()) {
+            // Empty pages must atomically remove old labels too.
+            overlay?.clear()
+            lastFrameCount = 0
+            lastFrameHash = 0
+            return
+        }
         if (now() - lastMovementAt < SCROLL_SETTLE_MS) return
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != target() ||
@@ -380,7 +461,10 @@ class TranslatorService : AccessibilityService() {
     }
 
     /** Traverse only the visible layout (PDD uses long lazy lists). */
-    private fun walk(n: AccessibilityNodeInfo, depth: Int, clip: Rect, out: MutableList<Row>) {
+    private fun walk(
+        n: AccessibilityNodeInfo, depth: Int, clip: Rect,
+        out: MutableList<Row>, groupId: Int = 0
+    ) {
         if (depth > 60 || visited >= 5000) return
         visited++
         val rect = Rect()
@@ -398,6 +482,8 @@ class TranslatorService : AccessibilityService() {
             childClip = scrollClip
         }
 
+        // Children of the same container may form one wrapped sentence.
+        val childGroup = if (n.childCount > 1) ++nextGroup else groupId
         if (n.isVisibleToUser) {
             val text = n.text?.toString()?.trim() ?: ""
             val desc = n.contentDescription?.toString()?.trim() ?: ""
@@ -405,13 +491,14 @@ class TranslatorService : AccessibilityService() {
                 out.add(Row(
                     depth, rect, Rect(visibleRect),
                     n.className?.toString()?.substringAfterLast('.') ?: "",
-                    n.viewIdResourceName ?: "", text, desc, n.childCount
+                    n.viewIdResourceName ?: "", text, desc, n.childCount,
+                    groupId, n.isClickable
                 ))
             }
         }
         for (i in 0 until n.childCount) {
             val child = n.getChild(i) ?: continue
-            walk(child, depth + 1, childClip, out)
+            walk(child, depth + 1, childClip, out, childGroup)
         }
     }
 
