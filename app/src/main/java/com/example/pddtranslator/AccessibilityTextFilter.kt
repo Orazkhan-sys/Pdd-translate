@@ -29,6 +29,10 @@ object AccessibilityTextFilter {
             "cover|video|gallery|carousel|banner|icon|play)(?:_|$)"
     )
 
+    private val operand = Regex("""(?:[¥￥$€£%％+＋−.,，．·:：/\-]|[0-9０-９]|kg|cm|mm|ml|km|g|m|L|l|GB|MB|XL|XS|S|M|XXL|\s)+""")
+
+    fun isOperand(value: String): Boolean = value.isNotBlank() && operand.matches(value.trim())
+
     private fun compact(value: String): String =
         value.trim().replace(Regex("[\\s·•：:，,。.!！()（）\\[\\]]+"), "")
 
@@ -67,8 +71,13 @@ object AccessibilityTextFilter {
             else if (childCount == 0) description.trim()
             else return null
 
-        if (source.isEmpty() || !Glossary.hasCjk(source)) return null
-        if (mediaDescription(source, descriptionOnly)) return null
+        if (source.isEmpty()) return null
+        if (!Glossary.hasCjk(source)) {
+            return if (!descriptionOnly && childCount == 0 && isOperand(source)) source else null
+        }
+        val explicitMediaText = !descriptionOnly && source in setOf("视频", "播放", "播放视频") &&
+            (className.contains("TextView") || className.endsWith("Button"))
+        if (!explicitMediaText && mediaDescription(source, descriptionOnly)) return null
         if (descriptionOnly) {
             // Images/videos frequently expose accessibility descriptions even
             // though there is no corresponding visible string to cover.

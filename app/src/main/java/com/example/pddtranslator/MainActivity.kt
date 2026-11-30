@@ -1,103 +1,144 @@
 package com.example.pddtranslator
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.view.View
+import android.view.WindowInsets
+import android.widget.*
 
 class MainActivity : Activity() {
-    private lateinit var statusView: TextView
-    private lateinit var modelStatusView: TextView
-    private lateinit var targetEdit: EditText
-    private fun prefs() = getSharedPreferences("cfg", Context.MODE_PRIVATE)
-    private fun button(label: String, onClick: () -> Unit): Button {
-        val b = Button(this)
-        b.text = label
-        b.isAllCaps = false
-        b.setOnClickListener { onClick() }
-        return b
+    private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var page: LinearLayout
+    private lateinit var access: TextView
+    private lateinit var model: TextView
+    private lateinit var setup: Button
+    private lateinit var retry: Button
+    private lateinit var launch: Button
+    private lateinit var demo: TextView
+    private lateinit var diagnostics: TextView
+    private val ink = Color.rgb(24, 42, 47)
+    private val accent = Color.rgb(0, 90, 87)
+    private fun dp(value: Int) = (resources.displayMetrics.density * value + 0.5f).toInt()
+    private fun label(value: String, size: Float = 16f) = TextView(this).apply {
+        text = value; textSize = size; setTextColor(ink)
+        setPadding(0, dp(5), 0, dp(7))
     }
-    private fun label(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 13f
+    private fun button(value: String, action: () -> Unit) = Button(this).apply {
+        text = value; isAllCaps = false; setOnClickListener { action() }
     }
-    private fun copy(text: String) {
-        if (text.isEmpty()) {
-            Toast.makeText(this, "Лог пока пуст", Toast.LENGTH_SHORT).show()
-            return
+    private fun section(value: String) {
+        page.addView(label(value, 19f).apply { setTypeface(typeface, Typeface.BOLD); setPadding(0, dp(23), 0, dp(4)) })
+    }
+    private val tick = object : Runnable {
+        override fun run() { refresh(); handler.postDelayed(this, 550) }
+    }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.rgb(249, 250, 247)) }
+        page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(22), dp(22), dp(30)) }
+        scroll.addView(page)
+        scroll.setOnApplyWindowInsetsListener { v, insets ->
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            }
+            insets
         }
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("pdd-log", text))
-        Toast.makeText(this, "Скопировано: " + text.length + " символов", Toast.LENGTH_SHORT).show()
+        setContentView(scroll)
+        page.addView(label("Китайский → русский", 29f).apply { setTypeface(typeface, Typeface.BOLD) })
+        page.addView(label("Перевод поверх текста в Pinduoduo. Кнопка «中 / RU» в магазине открывает оригинал и полный перевод."))
+        section("Доступ к Pinduoduo")
+        access = label(""); page.addView(access)
+        setup = button("") { if (prefs.getBoolean(TranslatorService.CONSENT, false) && TranslatorService.instance != null)
+            revokeDialog() else requestAccess() }
+        page.addView(setup)
+        section("Языковая модель")
+        model = label(""); page.addView(model)
+        retry = button("Повторить загрузку") { TranslatorService.instance?.retry(); refresh() }; page.addView(retry)
+        page.addView(button("Проверить перевод") {
+            val source = "满100减20"
+            demo.text = listOf(source, Glossary.translate(source)).joinToString("\n")
+            demo.visibility = View.VISIBLE
+        })
+        demo = label("", 18f).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply { setColor(Color.rgb(227, 241, 237)); cornerRadius = dp(9).toFloat() }
+            visibility = View.GONE
+        }; page.addView(demo)
+        launch = button("Открыть Pinduoduo") {
+            val intent = packageManager.getLaunchIntentForPackage(TranslatorService.DEFAULT_TARGET)
+            if (intent != null) startActivity(intent) else Toast.makeText(this, "Pinduoduo не найден на телефоне.", Toast.LENGTH_LONG).show()
+        }.apply { setTextColor(Color.WHITE); backgroundTintList = android.content.res.ColorStateList.valueOf(accent) }
+        page.addView(launch)
+        section("О переводе")
+        page.addView(label("Словарь работает сразу. Для остальных фраз приложение использует Google Translate на устройстве. Интернет нужен для загрузки модели. Надписи внутри картинок остаются в оригинале.", 14f))
+        page.addView(button("Конфиденциальность и диагностика") { privacyDialog() })
+        diagnostics = label("", 13f); page.addView(diagnostics)
     }
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.setPadding(pad, pad * 2, pad, pad)
-        statusView = TextView(this)
-        statusView.textSize = 15f
-        root.addView(statusView)
-        modelStatusView = TextView(this)
-        modelStatusView.textSize = 14f
-        root.addView(modelStatusView)
-        root.addView(button("Повторить загрузку модели перевода") {
-            TranslatorService.instance?.retryTranslationModel()
-            refresh()
-        })
-        root.addView(button("1. Открыть настройки доступности") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
-        root.addView(label("Найдите «PDD Переводчик» и включите. Если переключатель серый, разрешите ограниченные настройки приложения."))
-        root.addView(label("\n2. Пакет приложения, которое переводим:"))
-        targetEdit = EditText(this)
-        targetEdit.setSingleLine()
-        targetEdit.setText(prefs().getString("target", TranslatorService.DEFAULT_TARGET))
-        root.addView(targetEdit)
-        root.addView(button("Сохранить пакет") {
-            val v = targetEdit.text.toString().trim()
-            if (v.isNotEmpty()) {
-                prefs().edit().putString("target", v).apply()
+
+    private fun requestAccess() {
+        if (prefs.getBoolean(TranslatorService.CONSENT, false)) { openSettings(); return }
+        AlertDialog.Builder(this).setTitle("Разрешить чтение текста Pinduoduo?")
+            .setMessage("Служба специальных возможностей узнаёт, какое окно активно, и читает видимые надписи Pinduoduo для перевода на русский прямо на телефоне. Поля ввода и пароли пропускаются. Текст экрана не отправляется в сервис перевода. Исходные надписи и перевод хранятся в памяти, пока открыт магазин. Согласие можно отозвать здесь.")
+            .setNegativeButton("Отказаться", null)
+            .setPositiveButton("Согласен") { _, _ ->
+                prefs.edit().putBoolean(TranslatorService.CONSENT, true).apply()
+                TranslatorService.instance?.updateConsent()
+                if (TranslatorService.instance == null) openSettings() else refresh()
+            }.show()
+    }
+    private fun openSettings() {
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+    private fun revokeDialog() {
+        AlertDialog.Builder(this).setTitle("Отключить перевод?")
+            .setMessage("Служба перестанет читать экран, текущий перевод будет очищен.")
+            .setNegativeButton("Оставить", null).setPositiveButton("Отключить") { _, _ ->
+                prefs.edit().remove(TranslatorService.CONSENT).remove("diagnostics").apply()
+                TranslatorService.instance?.run { updateConsent(); disableSelf() }
                 refresh()
+            }.show()
+    }
+    private fun privacyDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(10), dp(22), dp(4)) }
+        box.addView(label("Перевод обрабатывается на устройстве. Диагностика считает обновления и надписи. Содержимое экрана, введённые данные и список приложений в журнал не записываются.", 14f))
+        box.addView(CheckBox(this).apply {
+            text = "Включить технические счётчики"
+            isChecked = prefs.getBoolean("diagnostics", false)
+            setOnCheckedChangeListener { _, value ->
+                prefs.edit().putBoolean("diagnostics", value).apply()
+                LogStore.enabled = value; refresh()
             }
         })
-        root.addView(label("После включения сервиса откройте Pinduoduo и вернитесь сюда, если перевод не появляется."))
-        val cb = CheckBox(this)
-        cb.text = "Красные рамки у текста без перевода"
-        cb.isChecked = prefs().getBoolean("debug", false)
-        cb.setOnCheckedChangeListener { _, checked ->
-            prefs().edit().putBoolean("debug", checked).apply()
-        }
-        root.addView(cb)
-        root.addView(label("\n3. Лог (для отладки)"))
-        root.addView(button("Скопировать последний снимок") { copy(LogStore.last()) })
-        root.addView(button("Скопировать все снимки") { copy(LogStore.all()) })
-        root.addView(button("Очистить лог") { LogStore.clear(); refresh() })
-        root.addView(button("Обновить статус") { refresh() })
-        val scroll = ScrollView(this)
-        scroll.addView(root)
-        setContentView(scroll)
+        box.addView(button("Сбросить счётчики") { LogStore.clear(); refresh() })
+        if (prefs.getBoolean(TranslatorService.CONSENT, false)) box.addView(button("Отозвать согласие") { revokeDialog() })
+        box.addView(label("Автоматический перевод предоставляется Google Translate. Google не гарантирует точность, надёжность или пригодность перевода для конкретной цели.", 13f))
+        box.addView(button("О Google Translate") { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://cloud.google.com/translate"))) })
+        AlertDialog.Builder(this).setTitle("Конфиденциальность").setView(box).setPositiveButton("Закрыть", null).show()
     }
-    override fun onResume() { super.onResume(); refresh() }
     private fun refresh() {
-        val on = TranslatorService.instance != null
-        val seen = LogStore.seenList()
-        modelStatusView.text = "Перевод: " + (TranslatorService.instance?.translationStatus()
-            ?: "Включите сервис доступности")
-        statusView.text = "Сервис: " + (if (on) "включён" else "выключен") +
-            "\nЦелевое приложение: " + prefs().getString("target", TranslatorService.DEFAULT_TARGET) +
-            "\nНедавно виденные приложения: " + (if (seen.isEmpty()) "—" else seen.joinToString(", ")) +
-            "\nСнимков в логе: " + LogStore.count()
+        val consent = prefs.getBoolean(TranslatorService.CONSENT, false)
+        val svc = TranslatorService.instance
+        val active = consent && svc != null
+        fun TextView.update(s: String) { if (text.toString() != s) text = s }
+        access.update(when { active -> "Служба включена."; consent -> "Откройте специальные возможности и включите «PDD Переводчик»."; else -> "Для перевода требуется ваше разрешение." })
+        setup.update(if (active) "Отключить перевод" else "Настроить доступ")
+        model.update(if (active) svc!!.state() else "Загрузка начнётся после включения службы.")
+        retry.visibility = if (active && svc?.modelError() == true) View.VISIBLE else View.GONE
+        launch.isEnabled = active
+        diagnostics.update(if (prefs.getBoolean("diagnostics", false))
+            "Обновлений: " + LogStore.scans + " · Переведено: " + LogStore.translated + " из " + LogStore.visible else "")
     }
+    override fun onResume() { super.onResume(); tick.run() }
+    override fun onPause() { handler.removeCallbacks(tick); super.onPause() }
 }

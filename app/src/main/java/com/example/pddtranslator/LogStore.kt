@@ -1,20 +1,18 @@
 package com.example.pddtranslator
 
+/** Session counters only. This type cannot accept screen text, package names or input values. */
 object LogStore {
-    private val snaps = ArrayList<String>()
-    private val pkgs = ArrayList<String>()
-    @Synchronized fun add(s: String) {
-        snaps.add(s)
-        while (snaps.size > 10) snaps.removeAt(0)
+    var enabled = false
+        set(value) { field = value; if (!value) clear() }
+    var scans = 0
+        private set
+    var visible = 0
+        private set
+    var translated = 0
+        private set
+    fun scanned() { if (enabled) scans++ }
+    fun frame(total: Int, ready: Int) {
+        if (enabled) { visible = total; translated = ready }
     }
-    @Synchronized fun last(): String = snaps.lastOrNull() ?: ""
-    @Synchronized fun all(): String = snaps.joinToString("\n\n")
-    @Synchronized fun count(): Int = snaps.size
-    @Synchronized fun clear() { snaps.clear() }
-    @Synchronized fun seen(pkg: String) {
-        pkgs.remove(pkg)
-        pkgs.add(pkg)
-        while (pkgs.size > 8) pkgs.removeAt(0)
-    }
-    @Synchronized fun seenList(): List<String> = ArrayList(pkgs)
+    fun clear() { scans = 0; visible = 0; translated = 0 }
 }

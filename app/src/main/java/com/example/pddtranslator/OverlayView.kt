@@ -15,8 +15,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 class OverlayView(context: Context) : View(context) {
-    class Item(val rect: Rect, val text: String?) { var layout: StaticLayout? = null }
-    var debug = false
+    class Item(val rect: Rect, val text: String) { var layout: StaticLayout? = null }
     private var items: List<Item> = emptyList()
     private val density = context.resources.displayMetrics.density
     private val pad = 2f * density
@@ -27,18 +26,12 @@ class OverlayView(context: Context) : View(context) {
         color = Color.rgb(190, 190, 190)
         strokeWidth = density
     }
-    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.RED
-        strokeWidth = 2f * density
-    }
-
     fun show(list: List<Item>) {
         // Reuse StaticLayout for labels unchanged by asynchronous ML Kit results.
         val previous = items.associateBy { Pair(it.rect, it.text) }
         for (item in list) {
             item.layout = previous[Pair(item.rect, item.text)]?.layout
-                ?: item.text?.let { fit(it, item.rect) }
+                ?: fit(item.text, item.rect)
         }
         items = list
         invalidate()
@@ -90,10 +83,11 @@ class OverlayView(context: Context) : View(context) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, bgPaint)
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, borderPaint)
                 canvas.save()
+                canvas.clipRect(rect)
                 canvas.translate(rect.left + pad, rect.top + (rect.height() - layout.height) / 2f)
                 layout.draw(canvas)
                 canvas.restore()
-            } else if (debug) canvas.drawRect(rect, outlinePaint)
+            }
         }
     }
 }
