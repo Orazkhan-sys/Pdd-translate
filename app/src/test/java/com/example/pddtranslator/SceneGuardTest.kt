@@ -46,4 +46,12 @@ class SceneGuardTest {
         g.reset()
         assertFalse(g.observe(setOf("same"), 300).accept)
     }
+    @Test fun trustedScanAcceptsImmediately() {
+        val g = SceneGuard(200)
+        val d = g.trust(setOf("a", "b", "c"))
+        assertTrue(d.accept)
+        assertFalse(d.hideOld)
+        assertTrue(g.hasAcceptedScene())
+        assertTrue(g.observe(setOf("a", "b", "c", "d"), 10).accept)
+    }
 }
