@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.pddtranslator"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.4.1"
+        versionCode = 9
+        versionName = "0.5.0"
     }
     // A fixed key (from GitHub Secrets) lets a new build install over the old one.
     // Without secrets the build still works and uses a random debug key.

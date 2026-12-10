@@ -104,6 +104,27 @@ class MainActivity : Activity() {
             prefs().edit().putBoolean("grow", checked).apply()
         }
         root.addView(grow)
+        val styles = CheckBox(this)
+        styles.text = "Оформление как в оригинале: цвета и шрифт берутся с экрана (Android 11+, только на телефоне)"
+        styles.isChecked = prefs().getBoolean("styles", true)
+        styles.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("styles", checked).apply()
+        }
+        root.addView(styles)
+        val expand = CheckBox(this)
+        expand.text = "Обрезанный текст («…») раскрывается по нажатию"
+        expand.isChecked = prefs().getBoolean("expand", true)
+        expand.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("expand", checked).apply()
+        }
+        root.addView(expand)
+        val whole = CheckBox(this)
+        whole.text = "Нажатие по всему тексту (если выключить, работает только правая часть с «…», а прокрутка по остальному тексту не блокируется)"
+        whole.isChecked = prefs().getBoolean("tapWhole", true)
+        whole.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("tapWhole", checked).apply()
+        }
+        root.addView(whole)
         root.addView(label("\n3. Лог (для отладки)"))
         root.addView(label("В логе бывают текст экрана оформления заказа, адрес и имя. Не публикуйте его, отправляйте только тем, кому доверяете."))
         root.addView(button("Скопировать последний снимок") { copy(LogStore.last()) })
@@ -130,6 +151,7 @@ class MainActivity : Activity() {
             "\nЦелевое приложение: " + prefs().getString("target", TranslatorService.DEFAULT_TARGET) +
             "\nНедавно виденные приложения: " + (if (seen.isEmpty()) "—" else seen.joinToString(", ")) +
             "\nСнимков в логе: " + LogStore.count() +
-            "\nСобытия Pinduoduo: " + LogStore.eventSummary()
+            "\nСобытия Pinduoduo: " + LogStore.eventSummary() +
+            "\nЦвета и шрифт с экрана: " + (TranslatorService.instance?.styleStatus() ?: "—")
     }
 }

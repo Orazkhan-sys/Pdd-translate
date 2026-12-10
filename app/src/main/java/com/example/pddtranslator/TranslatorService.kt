@@ -1,6 +1,9 @@
 package com.example.pddtranslator
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.TargetApi
+import android.graphics.Bitmap
+import android.view.Display
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
@@ -39,6 +42,9 @@ class TranslatorService : AccessibilityService() {
         private const val MODEL_REPAINT_MS = 65L
         private const val WATCHDOG_MS = 6000L
         private const val LOG_MIN_GAP_MS = 1500L
+        private const val SHOT_MIN_GAP_MS = 600L
+        private const val SHOT_TIMEOUT_MS = 2500L
+        private const val SHOT_PAUSE_MS = 15000L
 
         @Volatile var instance: TranslatorService? = null
     }
@@ -62,7 +68,11 @@ class TranslatorService : AccessibilityService() {
         val isTextNode: Boolean,
         val clickable: Boolean,
         val growTo: Int
-    )
+    ) {
+        val key: String get() = source + "@" + rect.left + "," + rect.top
+        /** Same text and height means the same kind of element, so one sample serves all of them. */
+        val styleKey: String get() = source + "|" + rect.height() / 6
+    }
     private class ScanResult(
         val windowId: Int,
         val rows: List<Row>,
@@ -101,6 +111,22 @@ class TranslatorService : AccessibilityService() {
     private var scanRunning = false
     // After a scroll has stopped the page is the same page: accept its first stable scan at once.
     private var trustNextScan = false
+
+    // The look of the original text (colours, size, weight) is read from the screen, locally.
+    private val styleCache = LinkedHashMap<String, StyleSampler.Style>()
+    private val noStyle = HashSet<String>()
+    private var shotInFlight = false
+    private var lastShotAt = 0L
+    private var shotFailures = 0
+    private var stylesPausedUntil = 0L
+    private var styleState = "ещё не использовалось"
+    private val styleTick = Runnable { ensureStyles() }
+    private val shotTimeout = Runnable { onShotFailed("timeout", false) }
+
+    // Plates cut with "…" can be tapped to show the whole text.
+    private val expanded = HashSet<String>()
+    private var zones: TapZones? = null
+    private var ignoreOwnEventsUntil = 0L
 
     private val scanTick = Runnable {
         pendingScan = false
@@ -145,6 +171,7 @@ class TranslatorService : AccessibilityService() {
         }
         (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(view, lp)
         overlay = view
+        zones = TapZones(this, { key -> onPlateTap(key) }, { ignoreOwnEventsUntil = now() + 500L })
         scheduleScan(NAVIGATION_SETTLE_MS)
     }
 
@@ -166,6 +193,11 @@ class TranslatorService : AccessibilityService() {
         worker?.shutdownNow()
         worker = null
         scanRunning = false
+        handler.removeCallbacks(styleTick)
+        handler.removeCallbacks(shotTimeout)
+        shotInFlight = false
+        zones?.destroy()
+        zones = null
         removeOverlay()
         translator?.close()
         translator = null
@@ -192,6 +224,12 @@ class TranslatorService : AccessibilityService() {
     private fun isTargetActive(): Boolean =
         rootInActiveWindow?.packageName?.toString() == target()
 
+    /** Remove plates AND their touch windows: a touch window must never outlive its page. */
+    private fun clearOverlay() {
+        overlay?.clear()
+        zones?.clear()
+    }
+
     /**
      * Stop rendering as soon as anything moves or a new page is requested.
      * Clear translator's pending queue so stale ML Kit completions cannot
@@ -199,11 +237,12 @@ class TranslatorService : AccessibilityService() {
      */
     private fun invalidateViewport() {
         scanGeneration++
+        expanded.clear()
         handler.removeCallbacks(paintTick)
         placements = emptyList()
         lastFrameCount = -1
         lastFrameHash = 0
-        overlay?.clear()
+        clearOverlay()
         translator?.clearViewport()
         frameGuard.reset()
     }
@@ -214,7 +253,7 @@ class TranslatorService : AccessibilityService() {
         placements = emptyList()
         lastFrameCount = -1
         lastFrameHash = 0
-        overlay?.clear()
+        clearOverlay()
         translator?.clearViewport()
     }
 
@@ -246,6 +285,7 @@ class TranslatorService : AccessibilityService() {
         }
 
         if (!isTarget) {
+            if (pkg == packageName && now() < ignoreOwnEventsUntil) return
             if (pkg != null && pkg != packageName && pkg != "com.android.systemui")
                 LogStore.seen(pkg)
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -513,6 +553,7 @@ class TranslatorService : AccessibilityService() {
         if (result.occluded > 0) LogStore.countEvent("occludedScans")
         placements = result.composed
         translator?.updateVisibleTexts(result.composed.map { it.source })
+        ensureStyles()
         paintCachedTranslations()
         maybeLog(result.rows)
         ensureWatchdog()
@@ -524,11 +565,11 @@ class TranslatorService : AccessibilityService() {
         handler.postDelayed(paintTick, MODEL_REPAINT_MS)
     }
 
-    private fun paintCachedTranslations() {
-        if (touchActive || !frameGuard.hasAcceptedScene()) return
+    private fun paintCachedTranslations(force: Boolean = false) {
+        if ((touchActive && !force) || !frameGuard.hasAcceptedScene()) return
         if (placements.isEmpty()) {
             // Empty pages must atomically remove old labels too.
-            overlay?.clear()
+            clearOverlay()
             lastFrameCount = 0
             lastFrameHash = 0
             return
@@ -543,17 +584,24 @@ class TranslatorService : AccessibilityService() {
 
         val items = ArrayList<OverlayView.Item>()
         val allowGrow = prefs().getBoolean("grow", false)
+        val styles = stylesActive()
         for (placement in placements) {
             val translation = translator?.lookup(placement.source)
                 ?: Glossary.translate(placement.source)
-            if (translation != null) {
-                items.add(OverlayView.Item(
-                    placement.rect, translation,
-                    if (allowGrow) placement.growTo else placement.rect.bottom
-                ))
-            } else if (translator?.isFailed(placement.source) == true) {
-                items.add(OverlayView.Item(placement.rect, null))
+            if (translation == null) {
+                if (translator?.isFailed(placement.source) == true) {
+                    items.add(OverlayView.Item(placement.rect, null))
+                }
+                continue
             }
+            val style = if (styles) styleCache[placement.styleKey] else null
+            // Wait for the colours: a plate must not flash in the wrong look first.
+            if (styles && style == null && placement.styleKey !in noStyle) continue
+            items.add(OverlayView.Item(
+                placement.rect, translation,
+                if (allowGrow) placement.growTo else placement.rect.bottom,
+                placement.key, style, placement.key in expanded
+            ))
         }
 
         val debug = prefs().getBoolean("debug", false)
@@ -562,12 +610,16 @@ class TranslatorService : AccessibilityService() {
             hash = hash * 31 + item.rect.hashCode()
             hash = hash * 31 + (item.text?.hashCode() ?: 0)
             hash = hash * 31 + item.growTo
+            hash = hash * 31 + item.key.hashCode()
+            hash = hash * 31 + (item.style?.hashCode() ?: 0)
+            hash = hash * 31 + (if (item.expanded) 1 else 0)
         }
         if (hash == lastFrameHash && items.size == lastFrameCount) return
         lastFrameHash = hash
         lastFrameCount = items.size
         overlay?.debug = debug
         overlay?.show(items)
+        syncZones()
     }
 
     /** Adapts an AccessibilityNodeInfo snapshot to the pure tree walker. */
@@ -628,5 +680,191 @@ class TranslatorService : AccessibilityService() {
             sb.append('\n')
         }
         return sb.toString()
+    }
+
+    // ---------- look of the original text, read from the screen (on this phone only)
+
+    private fun stylesEnabled(): Boolean =
+        Build.VERSION.SDK_INT >= 30 && prefs().getBoolean("styles", true)
+
+    private fun stylesActive(): Boolean = stylesEnabled() && now() >= stylesPausedUntil
+
+    fun styleStatus(): String = when {
+        Build.VERSION.SDK_INT < 30 -> "нужен Android 11 или новее"
+        !prefs().getBoolean("styles", true) -> "выключено"
+        else -> styleState + " (в памяти: " + styleCache.size + ")"
+    }
+
+    private fun ensureStyles() {
+        if (!stylesActive() || shotInFlight) return
+        val need = placements.filter { it.styleKey !in noStyle && styleCache[it.styleKey] == null }
+        if (need.isEmpty()) return
+        val wait = lastShotAt + SHOT_MIN_GAP_MS - now()
+        if (wait > 0) {
+            handler.removeCallbacks(styleTick)
+            handler.postDelayed(styleTick, wait)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            captureStyles(need.distinctBy { it.styleKey }.take(80), scanGeneration)
+        }
+    }
+
+    /** A grid of pixels that are all black: a protected window (payment) or a failed capture. */
+    private fun looksBlack(bitmap: Bitmap): Boolean {
+        for (gy in 1..12) for (gx in 1..8) {
+            val c = bitmap.getPixel(gx * bitmap.width / 9, gy * bitmap.height / 13)
+            if (((c shr 16) and 255) > 8 || ((c shr 8) and 255) > 8 || (c and 255) > 8) return false
+        }
+        return true
+    }
+
+    @TargetApi(30)
+    private fun captureStyles(need: List<Placement>, generation: Int) {
+        shotInFlight = true
+        lastShotAt = now()
+        val keys = need.map { it.styleKey }
+        val rects = need.map { Rect(it.rect) }
+        val screenWidth = resources.displayMetrics.widthPixels
+        handler.removeCallbacks(shotTimeout)
+        handler.postDelayed(shotTimeout, SHOT_TIMEOUT_MS)
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        var shot: Bitmap? = null
+                        try {
+                            val hardware = Bitmap.wrapHardwareBuffer(
+                                screenshot.hardwareBuffer, screenshot.colorSpace
+                            )
+                            shot = hardware?.copy(Bitmap.Config.ARGB_8888, false)
+                            hardware?.recycle()
+                        } catch (e: Exception) {
+                            shot = null
+                        }
+                        try {
+                            screenshot.hardwareBuffer.close()
+                        } catch (e: Exception) {
+                            // already closed
+                        }
+                        if (shot == null) {
+                            onShotFailed("bitmap", false)
+                            return
+                        }
+                        if (looksBlack(shot)) {
+                            shot.recycle()
+                            onShotFailed("black-screen", false)
+                            return
+                        }
+                        val bitmap = shot
+                        val executor = worker
+                        if (executor == null) {
+                            bitmap.recycle()
+                            onShotFailed("stopped", false)
+                            return
+                        }
+                        try {
+                            executor.execute {
+                                val scale = bitmap.width.toFloat() / screenWidth
+                                val found = HashMap<String, StyleSampler.Style?>()
+                                for (i in rects.indices) {
+                                    val r = rects[i]
+                                    val l = (r.left * scale).toInt().coerceIn(0, bitmap.width - 1)
+                                    val t = (r.top * scale).toInt().coerceIn(0, bitmap.height - 1)
+                                    val rr = (r.right * scale).toInt().coerceIn(l, bitmap.width)
+                                    val bb = (r.bottom * scale).toInt().coerceIn(t, bitmap.height)
+                                    val w = rr - l
+                                    val h = bb - t
+                                    if (w < 6 || h < 6 || w.toLong() * h > 700_000L) {
+                                        found[keys[i]] = null
+                                        continue
+                                    }
+                                    val pixels = IntArray(w * h)
+                                    bitmap.getPixels(pixels, 0, w, l, t, w, h)
+                                    found[keys[i]] = StyleSampler.sample(pixels, w, h)
+                                }
+                                bitmap.recycle()
+                                handler.post { onStyles(found, generation) }
+                            }
+                        } catch (e: RejectedExecutionException) {
+                            bitmap.recycle()
+                            onShotFailed("stopped", false)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onShotFailed(
+                            "error-$errorCode",
+                            errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+                        )
+                    }
+                })
+        } catch (e: Exception) {
+            onShotFailed("exception", false)
+        }
+    }
+
+    private fun onStyles(found: Map<String, StyleSampler.Style?>, generation: Int) {
+        shotInFlight = false
+        handler.removeCallbacks(shotTimeout)
+        shotFailures = 0
+        styleState = "работает"
+        LogStore.countEvent("shotOk")
+        // A page that changed while the picture was taken would get wrong colours.
+        if (generation == scanGeneration) {
+            for ((key, style) in found) {
+                if (style != null) styleCache[key] = style else noStyle.add(key)
+            }
+            while (styleCache.size > 500) styleCache.remove(styleCache.keys.first())
+            lastFrameHash = 0
+            paintCachedTranslations()
+        }
+        ensureStyles()
+    }
+
+    private fun onShotFailed(reason: String, retry: Boolean) {
+        shotInFlight = false
+        handler.removeCallbacks(shotTimeout)
+        shotFailures++
+        styleState = "нет доступа к экрану: $reason"
+        LogStore.countEvent("shotFail:$reason")
+        if (retry && shotFailures < 4) {
+            handler.removeCallbacks(styleTick)
+            handler.postDelayed(styleTick, SHOT_MIN_GAP_MS)
+            return
+        }
+        // Give up for a while: plates are drawn in the neutral look rather than not at all.
+        stylesPausedUntil = now() + SHOT_PAUSE_MS
+        shotFailures = 0
+        lastFrameHash = 0
+        paintCachedTranslations()
+    }
+
+    // ---------- tap to show the whole text
+
+    private fun onPlateTap(key: String) {
+        if (!expanded.add(key)) expanded.remove(key)
+        lastFrameHash = 0
+        paintCachedTranslations(force = true)
+    }
+
+    private fun syncZones() {
+        val z = zones ?: return
+        val view = overlay ?: return
+        if (!prefs().getBoolean("expand", true)) {
+            z.clear()
+            return
+        }
+        val whole = prefs().getBoolean("tapWhole", true)
+        val minTouch = (44f * resources.displayMetrics.density).toInt()
+        val map = LinkedHashMap<String, Rect>()
+        for (item in view.interactive()) {
+            val d = item.drawRect
+            val box = PlateGeometry.zoneBox(
+                GrowLimit.Box(d.left, d.top, d.right, d.bottom), whole || item.expanded, minTouch
+            )
+            map[item.key] = Rect(box.left, box.top, box.right, box.bottom)
+        }
+        z.sync(map)
     }
 }
