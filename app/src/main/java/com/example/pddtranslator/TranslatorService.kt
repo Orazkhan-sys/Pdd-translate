@@ -63,15 +63,12 @@ class TranslatorService : AccessibilityService() {
         val clickable: Boolean,
         val growTo: Int
     )
-    private class WalkState {
-        var visited = 0
-        var nextGroup = 0
-    }
     private class ScanResult(
         val windowId: Int,
         val rows: List<Row>,
         val composed: List<Placement>,
-        val anchors: Set<String>
+        val anchors: Set<String>,
+        val occluded: Int
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -377,11 +374,13 @@ class TranslatorService : AccessibilityService() {
         val executor = worker ?: return
         val generation = scanGeneration
         val density = resources.displayMetrics.density
+        val topInset = statusBarHeight()
+        val useOcclusion = prefs().getBoolean("occlusion", true)
         scanRunning = true
         try {
             executor.execute {
                 val result = try {
-                    computeScan(root, density)
+                    computeScan(root, density, topInset, useOcclusion)
                 } catch (e: Exception) {
                     null
                 }
@@ -392,12 +391,32 @@ class TranslatorService : AccessibilityService() {
         }
     }
 
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
+    }
+
     /** Runs on the worker thread: only reads the tree and does pure computation. */
-    private fun computeScan(root: AccessibilityNodeInfo, density: Float): ScanResult {
+    private fun computeScan(
+        root: AccessibilityNodeInfo, density: Float, topInset: Int, useOcclusion: Boolean
+    ): ScanResult {
         val screenClip = Rect()
         root.getBoundsInScreen(screenClip)
-        val rows = ArrayList<Row>()
-        walk(root, 0, screenClip, rows, WalkState())
+        val state = TreeWalk.State(useOcclusion)
+        // Nothing under the status bar is readable: list rows scrolled up behind it stay hidden.
+        val walkClip = GrowLimit.Box(
+            screenClip.left, maxOf(screenClip.top, topInset), screenClip.right, screenClip.bottom
+        )
+        val found = ArrayList<TreeWalk.Out>()
+        TreeWalk.walk(NodeAdapter(root), 0, walkClip, found, state, 0, emptyList())
+        val rows = found.map {
+            Row(
+                it.depth,
+                Rect(it.box.left, it.box.top, it.box.right, it.box.bottom),
+                Rect(it.vis.left, it.vis.top, it.vis.right, it.vis.bottom),
+                it.cls, it.id, it.text, it.desc, it.children, it.groupId, it.clickable
+            )
+        }
 
         val candidates = ArrayList<Pair<Row, String>>()
         for (row in rows) {
@@ -462,7 +481,7 @@ class TranslatorService : AccessibilityService() {
                 "${it.vis.left / 12}:${it.vis.top / 16}:" +
                     it.text.replace(sceneDigits, "#").trim().take(56)
             }.toSet()
-        return ScanResult(root.windowId, rows, composed, anchors)
+        return ScanResult(root.windowId, rows, composed, anchors, state.occluded)
     }
 
     /** Main thread: accept or reject a finished scan and paint. */
@@ -491,6 +510,7 @@ class TranslatorService : AccessibilityService() {
             ensureWatchdog()
             return
         }
+        if (result.occluded > 0) LogStore.countEvent("occludedScans")
         placements = result.composed
         translator?.updateVisibleTexts(result.composed.map { it.source })
         paintCachedTranslations()
@@ -522,11 +542,15 @@ class TranslatorService : AccessibilityService() {
         }
 
         val items = ArrayList<OverlayView.Item>()
+        val allowGrow = prefs().getBoolean("grow", false)
         for (placement in placements) {
             val translation = translator?.lookup(placement.source)
                 ?: Glossary.translate(placement.source)
             if (translation != null) {
-                items.add(OverlayView.Item(placement.rect, translation, placement.growTo))
+                items.add(OverlayView.Item(
+                    placement.rect, translation,
+                    if (allowGrow) placement.growTo else placement.rect.bottom
+                ))
             } else if (translator?.isFailed(placement.source) == true) {
                 items.add(OverlayView.Item(placement.rect, null))
             }
@@ -546,44 +570,23 @@ class TranslatorService : AccessibilityService() {
         overlay?.show(items)
     }
 
-    /** Traverse only the visible layout (PDD uses long lazy lists). Runs on the worker thread. */
-    private fun walk(
-        n: AccessibilityNodeInfo, depth: Int, clip: Rect,
-        out: MutableList<Row>, st: WalkState, groupId: Int = 0
-    ) {
-        if (depth > 60 || st.visited >= 5000) return
-        st.visited++
-        val rect = Rect()
-        n.getBoundsInScreen(rect)
-        if (!n.isVisibleToUser || rect.isEmpty) return
-        // Do not traverse text outside the viewport. In lazy scrolling lists
-        // those nodes can retain obsolete positions after recycling.
-        val visibleRect = Rect(rect)
-        if (!visibleRect.intersect(clip)) return
-
-        var childClip = clip
-        if (n.isScrollable) {
-            val scrollClip = Rect(clip)
-            if (!scrollClip.intersect(rect)) return
-            childClip = scrollClip
-        }
-
-        // Children of the same container may form one wrapped sentence.
-        val childGroup = if (n.childCount > 1) ++st.nextGroup else groupId
-        val text = n.text?.toString()?.trim() ?: ""
-        val desc = n.contentDescription?.toString()?.trim() ?: ""
-        if (text.isNotEmpty() || desc.isNotEmpty()) {
-            out.add(Row(
-                depth, rect, Rect(visibleRect),
-                n.className?.toString()?.substringAfterLast('.') ?: "",
-                n.viewIdResourceName ?: "", text, desc, n.childCount,
-                groupId, n.isClickable
-            ))
-        }
-        for (i in 0 until n.childCount) {
-            val child = n.getChild(i) ?: continue
-            walk(child, depth + 1, childClip, out, st, childGroup)
-        }
+    /** Adapts an AccessibilityNodeInfo snapshot to the pure tree walker. */
+    private class NodeAdapter(private val n: AccessibilityNodeInfo) : TreeWalk.Node {
+        private val r = Rect().also { n.getBoundsInScreen(it) }
+        override val left: Int get() = r.left
+        override val top: Int get() = r.top
+        override val right: Int get() = r.right
+        override val bottom: Int get() = r.bottom
+        override val visibleToUser: Boolean get() = n.isVisibleToUser
+        override val scrollable: Boolean get() = n.isScrollable
+        override val clickable: Boolean get() = n.isClickable
+        override val text: String get() = n.text?.toString()?.trim() ?: ""
+        override val desc: String get() = n.contentDescription?.toString()?.trim() ?: ""
+        override val cls: String get() = n.className?.toString()?.substringAfterLast('.') ?: ""
+        override val id: String get() = n.viewIdResourceName ?: ""
+        override val drawingOrder: Int get() = n.drawingOrder
+        override val childCount: Int get() = n.childCount
+        override fun child(i: Int): TreeWalk.Node? = n.getChild(i)?.let { NodeAdapter(it) }
     }
 
     private fun maybeLog(rows: List<Row>) {

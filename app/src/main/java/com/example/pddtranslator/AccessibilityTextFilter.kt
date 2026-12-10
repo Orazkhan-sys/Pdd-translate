@@ -29,6 +29,8 @@ object AccessibilityTextFilter {
             "cover|video|gallery|carousel|banner|icon|play)(?:_|$)"
     )
 
+    private val cyrillic = Regex("[\u0400-\u04FF]")
+
     private fun compact(value: String): String =
         value.trim().replace(Regex("[\\s·•：:，,。.!！()（）\\[\\]]+"), "")
 
@@ -68,6 +70,9 @@ object AccessibilityTextFilter {
             else return null
 
         if (source.isEmpty() || !Glossary.hasCjk(source)) return null
+        // Short strings that mix Cyrillic with ideographs are user names ("Анна 安娜").
+        // Translating them gives "Анна Анна", so leave names alone.
+        if (cyrillic.containsMatchIn(source) && source.length <= 30) return null
         if (mediaDescription(source, descriptionOnly)) return null
         if (descriptionOnly) {
             // Images/videos frequently expose accessibility descriptions even

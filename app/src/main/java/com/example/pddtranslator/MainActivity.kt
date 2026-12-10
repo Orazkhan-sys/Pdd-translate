@@ -90,6 +90,20 @@ class MainActivity : Activity() {
             prefs().edit().putBoolean("debug", checked).apply()
         }
         root.addView(cb)
+        val occlusion = CheckBox(this)
+        occlusion.text = "Не рисовать перевод под панелями, шапкой и нижней панелью"
+        occlusion.isChecked = prefs().getBoolean("occlusion", true)
+        occlusion.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("occlusion", checked).apply()
+        }
+        root.addView(occlusion)
+        val grow = CheckBox(this)
+        grow.text = "Длинные отзывы: плашка может расти вниз (иначе остаётся в своей рамке)"
+        grow.isChecked = prefs().getBoolean("grow", false)
+        grow.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("grow", checked).apply()
+        }
+        root.addView(grow)
         root.addView(label("\n3. Лог (для отладки)"))
         root.addView(label("В логе бывают текст экрана оформления заказа, адрес и имя. Не публикуйте его, отправляйте только тем, кому доверяете."))
         root.addView(button("Скопировать последний снимок") { copy(LogStore.last()) })

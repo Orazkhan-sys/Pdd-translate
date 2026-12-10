@@ -79,6 +79,14 @@ class OverlayView(context: Context) : View(context) {
         return builder.build()
     }
 
+    private fun longestWord(text: String, size: Float): Float {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        paint.textSize = size
+        var widest = 0f
+        for (word in text.split(' ', '\n')) if (word.isNotEmpty()) widest = max(widest, paint.measureText(word))
+        return widest
+    }
+
     private fun linesThatFit(size: Float, limit: Int): Int {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         paint.textSize = size
@@ -96,6 +104,11 @@ class OverlayView(context: Context) : View(context) {
         var size = start
         while (true) {
             val atFloor = size - density < floor
+            // Prefer a smaller font over breaking a word in the middle ("Самы-й").
+            if (!atFloor && longestWord(text, size) > width) {
+                size -= density
+                continue
+            }
             val lines = if (atFloor && ellipsize) linesThatFit(size, limit) else 0
             val layout = build(text, size, width, lines)
             if (layout.height <= limit) return layout
@@ -110,7 +123,7 @@ class OverlayView(context: Context) : View(context) {
         val availH = max(baseH, growTo - rect.top)
         val maxSize = min(baseH * 0.75f, 18f * density)
         val readable = 12f * density
-        val minSize = 9f * density
+        val minSize = 8f * density
 
         if (availH > baseH) {
             // Long paragraph: keep the original box if a readable size fits there,

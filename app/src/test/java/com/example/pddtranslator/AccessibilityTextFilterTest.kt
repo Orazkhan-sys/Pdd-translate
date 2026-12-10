@@ -41,4 +41,9 @@ class AccessibilityTextFilterTest {
         assertNull(pick(desc = "立即购买", count = 2))
         assertNull(pick(text = ""))
     }
+
+    @Test fun doNotTranslateShortMixedNames() {
+        assertNull(pick(text = "Анна 安娜", cls = "TextView"))
+        assertNotNull(pick(text = "质量很好，物流很快，面料很舒服，推荐购买，下次还会回购 размер L", cls = "TextView"))
+    }
 }

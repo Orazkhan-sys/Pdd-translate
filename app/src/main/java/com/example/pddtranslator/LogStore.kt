@@ -24,8 +24,8 @@ object LogStore {
     @Synchronized fun seenList(): List<String> = ArrayList(pkgs)
 
     /** Counts of accessibility events actually delivered (diagnostics only). */
-    @Synchronized fun countEvent(name: String) {
-        events[name] = (events[name] ?: 0) + 1
+    @Synchronized fun countEvent(name: String, amount: Int = 1) {
+        events[name] = (events[name] ?: 0) + amount
     }
     @Synchronized fun eventSummary(): String =
         if (events.isEmpty()) "—" else events.entries.joinToString(", ") { it.key + "=" + it.value }
