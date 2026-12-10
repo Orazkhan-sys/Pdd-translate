@@ -1,0 +1,37 @@
+name: Apply update zip
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Unpack the newest update-*.zip
+        run: |
+          set -e
+          ZIP="$(ls update-*.zip 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$ZIP" ]; then
+            echo "No update-*.zip in the repository root. Upload it first."
+            exit 1
+          fi
+          echo "Applying $ZIP"
+          rm -rf /tmp/upd && mkdir /tmp/upd
+          unzip -q "$ZIP" -d /tmp/upd
+          rm -rf /tmp/upd/.github /tmp/upd/__MACOSX
+          cp -a /tmp/upd/. .
+          git rm -q -f update-*.zip
+          git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Apply $ZIP"
+          git push origin HEAD:main
+      - name: Start the APK build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-apk.yml --ref main
