@@ -397,6 +397,8 @@ class MainActivity : Activity() {
         add(section, title("Служба перевода", 18f, true), 7)
         add(section, description(TranslatorService.instance?.translationStatus()
             ?: "Сервис выключен"), 11)
+        add(section, description(TranslatorService.instance?.overlayLatencyStatus()
+            ?: "Замеры задержки доступны только при включённой службе"), 11)
         add(section, description("События: " + LogStore.eventSummary()), 8)
         add(section, description("Записей в диагностике: " + LogStore.count()))
         panel(parent, section)

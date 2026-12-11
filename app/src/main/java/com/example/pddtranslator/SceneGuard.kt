@@ -4,7 +4,7 @@ package com.example.pddtranslator
  * Prevents old and new Pinduoduo pages being rendered together during
  * WebView transitions and lazy-list recycling. Pure Kotlin for JVM tests.
  */
-class SceneGuard(private val settleMs: Long = 220L) {
+class SceneGuard(private val settleMs: Long = 160L) {
     data class Decision(val accept: Boolean, val hideOld: Boolean, val retryAfterMs: Long = 0L)
 
     private var accepted: Set<String>? = null

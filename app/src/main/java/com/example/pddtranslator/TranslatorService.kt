@@ -35,11 +35,11 @@ import java.util.concurrent.RejectedExecutionException
 class TranslatorService : AccessibilityService() {
     companion object {
         const val DEFAULT_TARGET = "com.xunmeng.pinduoduo"
-        private const val CONTENT_SETTLE_MS = 210L
-        private const val NAVIGATION_SETTLE_MS = 280L
-        private const val SCROLL_SETTLE_MS = 240L
-        private const val MAX_DEBOUNCE_MS = 750L
-        private const val MODEL_REPAINT_MS = 65L
+        private const val CONTENT_SETTLE_MS = 150L
+        private const val NAVIGATION_SETTLE_MS = 190L
+        private const val SCROLL_SETTLE_MS = 140L
+        private const val MAX_DEBOUNCE_MS = 520L
+        private const val MODEL_REPAINT_MS = 40L
         private const val WATCHDOG_MS = 6000L
         private const val LOG_MIN_GAP_MS = 1500L
         private const val SHOT_MIN_GAP_MS = 600L
@@ -102,6 +102,7 @@ class TranslatorService : AccessibilityService() {
     private var lastLogHash = 0
     private var lastLogTime = 0L
     private val frameGuard = SceneGuard()
+    private val overlayLatency = OverlayLatencyTracker()
     private val sceneDigits = Regex("[0-9]+")
     private var lastScrollEventAt = 0L
 
@@ -176,6 +177,7 @@ class TranslatorService : AccessibilityService() {
         (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(view, lp)
         overlay = view
         zones = TapZones(this, { key -> onPlateTap(key) }, { ignoreOwnEventsUntil = now() + 500L })
+        overlayLatency.begin("первый запуск", now())
         scheduleScan(NAVIGATION_SETTLE_MS)
     }
 
@@ -193,6 +195,7 @@ class TranslatorService : AccessibilityService() {
         handler.removeCallbacks(watcherTick)
         pendingScan = false
         watcherActive = false
+        overlayLatency.cancel()
         invalidateViewport()
         worker?.shutdownNow()
         worker = null
@@ -223,6 +226,7 @@ class TranslatorService : AccessibilityService() {
     }
 
     fun translationStatus(): String = translator?.state() ?: "Сервис выключен"
+    fun overlayLatencyStatus(): String = overlayLatency.summary()
     fun retryTranslationModel() { translator?.retry() }
 
     private fun isTargetActive(): Boolean =
@@ -271,6 +275,7 @@ class TranslatorService : AccessibilityService() {
     }
 
     private fun leaveTarget() {
+        overlayLatency.cancel()
         invalidateViewport()
         touchActive = false
         targetWindowId = -1
@@ -322,6 +327,7 @@ class TranslatorService : AccessibilityService() {
                 LogStore.countEvent("scroll")
                 lastMovementAt = now()
                 lastScrollEventAt = lastMovementAt
+                overlayLatency.begin("прокрутка", lastMovementAt)
                 invalidateViewport(resetScene = false)
                 scheduleScan(SCROLL_SETTLE_MS, true)
             }
@@ -333,6 +339,7 @@ class TranslatorService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 LogStore.countEvent("window")
+                overlayLatency.begin("открытие страницы", now())
                 invalidateViewport()
                 scheduleScan(NAVIGATION_SETTLE_MS, true)
             }
@@ -625,6 +632,7 @@ class TranslatorService : AccessibilityService() {
         lastFrameCount = items.size
         overlay?.debug = debug
         overlay?.show(items)
+        if (items.any { it.text != null }) overlayLatency.onOverlayPaint(now())
         syncZones()
     }
 
