@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="PddTranslatorTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#138571</item>
+        <item name="android:statusBarColor">#F6F8FB</item>
+        <item name="android:navigationBarColor">#193B3B</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

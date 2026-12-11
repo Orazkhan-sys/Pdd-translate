@@ -33,7 +33,7 @@ import android.widget.Toast
  * Diagnostics and advanced switches are kept off the main screen.
  */
 class MainActivity : Activity() {
-    private enum class Page { HOME, SETTINGS, PRIVACY, DIAGNOSTICS }
+    private enum class Page { HOME, SETTINGS, PRIVACY, DIAGNOSTICS, HELP, ABOUT }
 
     private data class Colors(
         val background: Int,
@@ -76,6 +76,13 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (resources.displayMetrics.density * value + 0.5f).toInt()
     private fun prefs() = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+
+    @Suppress("DEPRECATION")
+    private fun installedVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "—"
+    } catch (_: Exception) {
+        "—"
+    }
 
     private fun rounded(fill: Int, radius: Int = 18, stroke: Int? = null): GradientDrawable =
         GradientDrawable().apply {
@@ -207,18 +214,18 @@ class MainActivity : Activity() {
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Разрешить перевод экрана?")
+            .setTitle("Разрешить доступ к экрану Pinduoduo?")
             .setMessage(
-                "Для перевода Pinduoduo нужна служба специальных возможностей Android. " +
-                "Она считывает текст и структуру экрана Pinduoduo, включая сведения о заказах, " +
-                "имена и адреса, когда они отображаются, чтобы показывать русский перевод поверх текста.\n\n" +
-                "Если включено оформление «Как в оригинале», приложение временно получает " +
-                "снимки экрана для подбора цвета и шрифта. Они обрабатываются на телефоне " +
-                "и не сохраняются. Перевод выполняется локально через Google ML Kit; " +
-                "интернет нужен для загрузки языковой модели.\n\n" +
-                "Доступ можно отключить в приложении или настройках Android."
+                "Для перевода приложение читает текст и структуру экранов Pinduoduo " +
+                "через специальные возможности Android. Это может включать видимые " +
+                "сведения о заказах, имена и адреса. Русский перевод отображается " +
+                "поверх китайских надписей.\n\n" +
+                "При оформлении «Как в оригинале» приложение временно делает снимки " +
+                "экрана для подбора цветов и шрифтов, не сохраняя их. Текст переводится " +
+                "на устройстве через Google ML Kit; интернет нужен для загрузки модели.\n\n" +
+                "Разрешение можно отозвать в любой момент."
             )
-            .setNegativeButton("Не сейчас", null)
+            .setNegativeButton("Не согласен", null)
             .setPositiveButton("Согласен") { _, _ ->
                 prefs().edit().putBoolean("access_consent", true).apply()
                 val needSetupHint = isLikelySideloaded() &&
@@ -303,11 +310,14 @@ class MainActivity : Activity() {
         panel(parent, steps)
 
         add(parent, navigation("Настройки перевода") { open(Page.SETTINGS) }, 10)
+        add(parent, navigation("Помощь и ответы на вопросы") { open(Page.HELP) }, 10)
         add(parent, navigation("Конфиденциальность и разрешения") { open(Page.PRIVACY) }, 10)
+        add(parent, navigation("О приложении") { open(Page.ABOUT) }, 10)
         add(parent, navigation("Диагностика") { open(Page.DIAGNOSTICS) }, 12)
         if (prefs().getBoolean("access_consent", false)) {
-            add(parent, action("Отключить перевод и отозвать согласие", false) { revokeConsent() })
+            add(parent, action("Отключить перевод и отозвать согласие", false) { revokeConsent() }, 12)
         }
+        add(parent, description("Независимое приложение. Не связано с Pinduoduo.", 12f))
         refreshStatus()
     }
 
@@ -378,6 +388,60 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun help(parent: LinearLayout) {
+        add(parent, title("Помощь", 26f, true), 6)
+        add(parent, description("Короткие ответы на частые вопросы."), 18)
+
+        val first = column()
+        add(first, title("Как начать перевод?", 18f, true), 8)
+        add(first, description("На главном экране нажмите «Включить перевод», прочитайте " +
+            "объяснение доступа, согласитесь и самостоятельно включите службу " +
+            "в специальных возможностях Android."), 16)
+        add(first, title("Почему Android не разрешает доступ?", 18f, true), 8)
+        add(first, description("При установке тестового APK не из магазина Android 13+ " +
+            "может потребовать дополнительное разрешение в сведениях о приложении. " +
+            "Это системная защита, и переводчик не может снять её автоматически."), 16)
+        add(first, title("Почему перевод появляется с задержкой?", 18f, true), 8)
+        add(first, description("После прокрутки приложение проверяет, что текст относится " +
+            "к текущей странице. Для новых фраз ML Kit также требуется время. " +
+            "Подбор оформления по снимку экрана может увеличить задержку."), 16)
+        add(first, title("Почему переводятся не все надписи?", 18f, true), 8)
+        add(first, description("Приложение переводит текст, доступный Android через специальные " +
+            "возможности. Текст внутри фотографий, баннеров и изображений не распознаётся."), 16)
+        add(first, title("Работает ли приложение без интернета?", 18f, true), 8)
+        add(first, description("Для первоначальной загрузки китайской и русской языковых " +
+            "моделей нужен интернет. После загрузки перевод выполняется на телефоне. " +
+            "Для самого Pinduoduo интернет может требоваться отдельно."), 16)
+        add(first, title("Как полностью выключить перевод?", 18f, true), 8)
+        add(first, description("На главном экране нажмите «Отключить перевод и отозвать " +
+            "согласие». Службу также можно выключить в настройках Android."))
+        panel(parent, first, 14)
+        add(parent, action("Перейти к настройкам перевода", false) { open(Page.SETTINGS) }, 10)
+        add(parent, action("Открыть специальные возможности Android", false) {
+            openAccessibilitySettings()
+        })
+    }
+
+    private fun about(parent: LinearLayout) {
+        add(parent, title("О приложении", 26f, true), 6)
+        add(parent, description("PDD Translator — перевод китайского интерфейса на русский."), 18)
+
+        val info = column()
+        add(info, title("PDD Translator", 21f, true), 10)
+        add(info, description("Установленная версия: " + installedVersion()), 12)
+        add(info, title("Независимый продукт", 17f, true), 7)
+        add(info, description("Приложение не является официальным продуктом Pinduoduo, " +
+            "не связано с его разработчиками и не одобрено ими."), 14)
+        add(info, title("Возможности и ограничения", 17f, true), 7)
+        add(info, description("Перевод доступного текста Pinduoduo выполняется на устройстве. " +
+            "Распознавания надписей внутри фотографий нет. Автоматический перевод может " +
+            "содержать ошибки: проверяйте цены, размеры, доставку и условия возврата " +
+            "по китайскому оригиналу перед покупкой."))
+        panel(parent, info, 14)
+        add(parent, navigation("Как работает приложение") { open(Page.HELP) }, 10)
+        add(parent, navigation("Конфиденциальность") { open(Page.PRIVACY) })
+    }
+
     private fun copyLog(value: String) {
         if (value.isBlank()) {
             Toast.makeText(this, "Диагностика пуста", Toast.LENGTH_SHORT).show()
@@ -429,6 +493,8 @@ class MainActivity : Activity() {
             Page.SETTINGS -> settings(root)
             Page.PRIVACY -> privacy(root)
             Page.DIAGNOSTICS -> diagnostics(root)
+            Page.HELP -> help(root)
+            Page.ABOUT -> about(root)
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
