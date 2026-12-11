@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -45,6 +46,7 @@ class MainActivity : Activity() {
     )
 
     private var page = Page.HOME
+    private var returningFromAppInfo = false
     private var systemBackCallback: OnBackInvokedCallback? = null
     private var statusView: TextView? = null
     private var modelStatusView: TextView? = null
@@ -146,27 +148,84 @@ class MainActivity : Activity() {
         render()
     }
 
+    /**
+     * Android 13+ may require an extra OS confirmation for APKs installed outside
+     * trusted app stores. This is only a hint, never an attempt to change a setting.
+     */
+    private fun isLikelySideloaded(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return try {
+            val installer = packageManager.getInstallSourceInfo(packageName).installingPackageName
+            installer !in setOf("com.android.vending", "com.huawei.appmarket",
+                "com.sec.android.app.samsungapps")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Откройте специальные возможности в настройках Android",
+                Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openOwnAppInfo() {
+        try {
+            returningFromAppInfo = true
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)))
+        } catch (_: Exception) {
+            returningFromAppInfo = false
+            Toast.makeText(this, "Откройте настройки → приложения → PDD Переводчик",
+                Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showRestrictedSettingsHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Настройка тестовой версии APK")
+            .setMessage(
+                "Android 13+ может ограничить доступ к экрану для приложений, " +
+                "установленных из APK вне магазина. Это защита телефона, а не ошибка переводчика.\\n\\n" +
+                "Если появляется «Доступ запрещён», откройте сведения о PDD Переводчик. " +
+                "На Honor нажмите «Приложение ограничено» → «Удалить запрет», " +
+                "а на других Android найдите в меню ⋮ пункт «Разрешить ограниченные настройки».\\n\\n" +
+                "Затем вернитесь в переводчик и включите службу в специальных возможностях. " +
+                "Если ограничения нет, сразу переходите к включению."
+            )
+            .setNegativeButton("К спецвозможностям") { _, _ -> openAccessibilitySettings() }
+            .setPositiveButton("Сведения о приложении") { _, _ -> openOwnAppInfo() }
+            .show()
+    }
+
     private fun requestAccessibilityWithConsent() {
         if (prefs().getBoolean("access_consent", false)) {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            openAccessibilitySettings()
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Разрешение на доступ к экрану")
+            .setTitle("Разрешить перевод экрана?")
             .setMessage(
-                "Для перевода Pinduoduo приложение использует службу специальных возможностей Android. " +
-                "Она читает видимый текст и структуру экрана Pinduoduo, включая сведения о заказе, " +
-                "если они показаны, и отображает русский перевод поверх китайского текста.\n\n" +
-                "При включённом оформлении перевода сервис также делает временные снимки экрана " +
-                "для определения цветов и шрифтов. Снимки обрабатываются на устройстве и не сохраняются. " +
-                "Перевод выполняется локально с помощью Google ML Kit; интернет нужен для загрузки модели.\n\n" +
-                "Доступ используется только для Pinduoduo и может быть отозван в любое время. " +
-                "Нажмите «Согласен», только если разрешаете такую обработку."
+                "Для перевода Pinduoduo нужна служба специальных возможностей Android. " +
+                "Она считывает текст и структуру экрана Pinduoduo, включая сведения о заказах, " +
+                "имена и адреса, когда они отображаются, чтобы показывать русский перевод поверх текста.\\n\\n" +
+                "Если включено оформление «Как в оригинале», приложение временно получает " +
+                "снимки экрана для подбора цвета и шрифта. Они обрабатываются на телефоне " +
+                "и не сохраняются. Перевод выполняется локально через Google ML Kit; " +
+                "интернет нужен для загрузки языковой модели.\\n\\n" +
+                "Доступ можно отключить в приложении или настройках Android."
             )
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Согласен, продолжить") { _, _ ->
+            .setNegativeButton("Не сейчас", null)
+            .setPositiveButton("Согласен") { _, _ ->
                 prefs().edit().putBoolean("access_consent", true).apply()
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (isLikelySideloaded()) {
+                    showRestrictedSettingsHelp()
+                } else {
+                    openAccessibilitySettings()
+                }
                 refreshStatus()
             }
             .show()
@@ -219,6 +278,12 @@ class MainActivity : Activity() {
         primaryActionView = action("Включить перевод", true) { primaryAction() }
         add(hero, primaryActionView!!)
         panel(parent, hero)
+
+        if (isLikelySideloaded() && TranslatorService.instance == null) {
+            add(parent, navigation("Android запрещает доступ? Как включить службу") {
+                showRestrictedSettingsHelp()
+            }, 13)
+        }
 
         val model = column()
         add(model, title("Языковая модель", 18f, true), 7)
@@ -303,7 +368,7 @@ class MainActivity : Activity() {
             "или через настройки специальных возможностей Android."))
         panel(parent, section, 14)
         add(parent, action("Открыть специальные возможности Android", false) {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            openAccessibilitySettings()
         }, 10)
         if (prefs().getBoolean("access_consent", false)) {
             add(parent, action("Отозвать согласие и удалить диагностику", false) { revokeConsent() })
@@ -414,6 +479,18 @@ class MainActivity : Activity() {
         super.onResume()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
+        if (returningFromAppInfo) {
+            returningFromAppInfo = false
+            AlertDialog.Builder(this)
+                .setTitle("Продолжить настройку перевода")
+                .setMessage("Если вы сняли ограничение Android, теперь включите " +
+                    "PDD Переводчик в разделе специальных возможностей.")
+                .setNegativeButton("Позже", null)
+                .setPositiveButton("Открыть спецвозможности") { _, _ ->
+                    openAccessibilitySettings()
+                }
+                .show()
+        }
     }
 
     override fun onPause() {
