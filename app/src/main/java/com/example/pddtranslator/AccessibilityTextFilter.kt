@@ -46,7 +46,7 @@ object AccessibilityTextFilter {
                 "product picture", "play", "play video", "video",
                 "thumbnail", "cover image", "gallery", "product style image",
                 "product details image", "product video", "banner"
-            ) || Regex("""^(?:product |style |detail |cover )?(?:image|photo|picture|video|thumbnail)\\s*[0-9]+(?:/[0-9]+)?$""").matches(english))
+            ) || Regex("""^(?:product |style |detail |cover )?(?:image|photo|picture|video|thumbnail)\s*[0-9]+(?:/[0-9]+)?$""").matches(english))
         ) return true
         return false
     }
