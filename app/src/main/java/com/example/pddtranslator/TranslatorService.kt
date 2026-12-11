@@ -863,7 +863,8 @@ class TranslatorService : AccessibilityService() {
             z.clear()
             return
         }
-        val whole = prefs().getBoolean("tapWhole", true)
+        // Only the ellipsis area should capture taps by default so scrolling remains fluid.
+        val whole = prefs().getBoolean("tapWhole", false)
         val minTouch = (44f * resources.displayMetrics.density).toInt()
         val map = LinkedHashMap<String, Rect>()
         for (item in view.interactive()) {
