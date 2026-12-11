@@ -280,7 +280,7 @@ class MainActivity : Activity() {
 
     private fun home(parent: LinearLayout) {
         add(parent, title("PDD Translator", 30f, true), 3)
-        add(parent, description("Перевод китайского интерфейса на русский"), 24)
+        add(parent, description("Китайский и английский → русский"), 24)
 
         val hero = column()
         add(hero, description("СТАТУС ПЕРЕВОДА", 12f), 9)
@@ -307,7 +307,7 @@ class MainActivity : Activity() {
         add(steps, title("Как пользоваться", 18f, true), 9)
         add(steps, description("1. Разрешите доступ через специальные возможности Android.\n" +
             "2. Откройте Pinduoduo.\n" +
-            "3. Перевод появится поверх китайских надписей."), 13)
+            "3. Перевод появится поверх китайских и английских надписей."), 13)
         add(steps, description("Текст внутри фотографий пока не распознаётся.", 13f))
         panel(parent, steps)
 
@@ -416,8 +416,9 @@ class MainActivity : Activity() {
         add(first, description("Приложение переводит текст, доступный Android через специальные " +
             "возможности. Текст внутри фотографий, баннеров и изображений не распознаётся."), 16)
         add(first, title("Работает ли приложение без интернета?", 18f, true), 8)
-        add(first, description("Для первоначальной загрузки китайской и русской языковых " +
-            "моделей нужен интернет. После загрузки перевод выполняется на телефоне. " +
+        add(first, description("Для загрузки языковых моделей нужен интернет. Китайская модель " +
+            "готовится при запуске службы, английская — при появлении английского " +
+            "текста. После загрузки перевод выполняется на телефоне. " +
             "Для самого Pinduoduo интернет может требоваться отдельно."), 16)
         add(first, title("Как полностью выключить перевод?", 18f, true), 8)
         add(first, description("На главном экране нажмите «Отключить перевод и отозвать " +
@@ -431,7 +432,7 @@ class MainActivity : Activity() {
 
     private fun about(parent: LinearLayout) {
         add(parent, title("О приложении", 26f, true), 6)
-        add(parent, description("PDD Translator — перевод китайского интерфейса на русский."), 18)
+        add(parent, description("PDD Translator — перевод китайского и английского на русский."), 18)
 
         val info = column()
         add(info, title("PDD Translator", 21f, true), 10)
@@ -444,7 +445,8 @@ class MainActivity : Activity() {
             "On-device Translation. Google не является разработчиком PDD Translator."), 14)
         add(info, title("Возможности и ограничения", 17f, true), 7)
         add(info, description("Перевод доступного текста Pinduoduo выполняется на устройстве. " +
-            "Распознавания надписей внутри фотографий нет. Автоматический перевод может " +
+            "Распознавания надписей внутри фотографий нет. Названия брендов, моделей " +
+            "и размеры не переводятся специально. Автоматический перевод может " +
             "содержать ошибки: проверяйте цены, размеры, доставку и условия возврата " +
             "по китайскому оригиналу перед покупкой."))
         panel(parent, info, 14)
