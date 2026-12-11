@@ -236,6 +236,23 @@ object Glossary {
         Rule(Regex("([0-9]+)件起购")) { m ->
             "Минимальный заказ: " + m.groupValues[1] + " шт."
         },
+        // Search results: positive-review ranking relative to comparable products,
+        // NOT an absolute review percentage. Preserve the number in the source.
+        Rule(Regex("好评(?:率)?超([0-9]{1,3})%同款")) { m ->
+            "Оценки лучше, чем у " + m.groupValues[1] + "% аналогов"
+        },
+        Rule(Regex("好评(?:率)?超([0-9]{1,3})%同款(?:鲜)?立减([0-9]+)元")) { m ->
+            "Оценки лучше, чем у " + m.groupValues[1] + "% аналогов · Скидка " +
+                m.groupValues[2] + " ¥"
+        },
+        Rule(Regex("好评(?:率)?超([0-9]{1,3})%同款即将恢复原价")) { m ->
+            "Оценки лучше, чем у " + m.groupValues[1] + "% аналогов · Скоро прежняя цена"
+        },
+        // Search-result popularity, 万 = 10 000. Do not misinterpret as "sold out".
+        Rule(Regex("本店已拼([0-9]+(?:[.,][0-9]+)?)万(\\+)?")) { m ->
+            "Совместных покупок в магазине: " + big(m.groupValues[1].replace(',', '.')) +
+                if (m.groupValues[2].isEmpty()) "" else "+"
+        },
         Rule(Regex("([0-9]+)件装")) { m ->
             "В упаковке " + m.groupValues[1] + " шт."
         },
