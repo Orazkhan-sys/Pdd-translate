@@ -214,19 +214,8 @@ class MainActivity : Activity() {
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Разрешить доступ к экрану Pinduoduo?")
-            .setMessage(
-                "Для перевода приложение читает текст и структуру экранов Pinduoduo " +
-                "через специальные возможности Android. Это может включать видимые " +
-                "сведения о заказах, имена и адреса. Русский перевод отображается " +
-                "поверх китайских надписей.\n\n" +
-                "При оформлении «Как в оригинале» приложение временно делает снимки " +
-                "экрана для подбора цветов и шрифтов, не сохраняя их. Текст переводится " +
-                "на устройстве через Google ML Kit; интернет нужен для загрузки модели. " +
-                "SDK может передавать Google техническую диагностику устройства и приложения, " +
-                "но не текст экранов.\n\n" +
-                "Разрешение можно отозвать в любой момент."
-            )
+            .setTitle(AccessibilityDisclosure.title)
+            .setMessage(AccessibilityDisclosure.message)
             .setNegativeButton("Не согласен", null)
             .setPositiveButton("Согласен") { _, _ ->
                 prefs().edit().putBoolean("access_consent", true).apply()
