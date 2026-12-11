@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.view.WindowInsets
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -132,6 +134,23 @@ class MainActivity : Activity() {
         root.addView(button("Очистить лог и счётчики событий") { LogStore.clear(); refresh() })
         val scroll = ScrollView(this)
         scroll.addView(root)
+        // Android 15/16 enforce edge-to-edge on modern target SDKs.
+        // Apply system-bar insets so setup and consent controls stay tappable.
+        scroll.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom
+                )
+            }
+            insets
+        }
         setContentView(scroll)
     }
     override fun onResume() {
