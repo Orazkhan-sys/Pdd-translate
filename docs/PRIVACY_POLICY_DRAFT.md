@@ -5,7 +5,7 @@
 ## Сведения о продукте
 
 Название: PDD Translator (отображаемое имя: PDD Переводчик).
-Назначение: перевод доступных Android Accessibility текстов приложения Pinduoduo с китайского языка на русский посредством локального ML Kit и словаря.
+Назначение: перевод доступных Android Accessibility текстов приложения Pinduoduo с китайского и английского языков на русский посредством локального ML Kit и словаря.
 PDD Translator — независимое приложение, не является официальным продуктом Pinduoduo и не связано с его владельцами.
 
 ## 1. Какие сведения могут обрабатываться
@@ -44,7 +44,7 @@ PDD Translator — независимое приложение, не являе�
 - [ ] Проверить реальный outbound-трафик и SDK Google ML Kit.
 - [ ] Убедиться, что диагностика не содержит исходных текстов и буфер обмена не копируется без действия пользователя.
 - [ ] Перепроверить все сведения Privacy Policy и Data Safety на соответствие действительной версии APK/AAB.
-- [ ] Указать доступную HTTPS-ссылку в Google Play и, по возможности, внутри приложения.
+- [ ] Указать доступную HTTPS-ссылку в Google Play и в приложении (перед релизом заполнить ресурс `privacy_policy_url`).
 - [ ] Провести ревизию Accessibility disclosure и заполнить декларацию AccessibilityService в Play Console.
 - [ ] Не утверждать, что Google одобрил приложение, пока этого не произошло.
 
@@ -57,3 +57,10 @@ PDD Translator — независимое приложение, не являе�
 - https://developers.google.com/ml-kit/android-data-disclosure
 - https://developers.google.com/ml-kit/terms
 - https://developers.google.com/ml-kit/language/translation/translation-terms
+
+## Дополнение по этапу 6 (11.12.2026)
+
+- Пакет для Google Play: [docs/google-play/README.md](google-play/README.md).
+- Подготовлен [HTML-шаблон](google-play/privacy-policy-template.html) с действующей политикой **только после заполнения реквизитов и проверки**. Он не размещён на публичном сайте, а неутверждённый шаблон нельзя использовать в Play Console.
+- Публичный URL внутри APK пока **не настроен**. Заполнять его только после проверки реального HTTPS-адреса.
+- Дополнительно проверить атрибуцию Google Translate по [официальным правилам](https://developers.google.com/ml-kit/language/translation/translation-terms) и торговый статус продавца в Play Console; эти требования ещё не закрыты.
