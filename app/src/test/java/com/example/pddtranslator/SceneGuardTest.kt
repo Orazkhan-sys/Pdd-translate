@@ -46,12 +46,57 @@ class SceneGuardTest {
         g.reset()
         assertFalse(g.observe(setOf("same"), 300).accept)
     }
-    @Test fun trustedScanAcceptsImmediately() {
+    @Test fun scrollingKeepsConfirmedSceneForFastSamePageUpdates() {
         val g = SceneGuard(200)
-        val d = g.trust(setOf("a", "b", "c"))
+        val page = setOf("header", "store", "price", "size", "buy")
+        assertFalse(g.observe(page, 0).accept)
+        assertTrue(g.observe(page, 200).accept)
+
+        g.onScroll()
+        assertTrue(g.hasAcceptedScene())
+        // A single changed listing label should not add a second 200 ms delay.
+        val afterScroll = setOf("header", "store", "price", "size", "stock")
+        val d = g.observe(afterScroll, 250)
         assertTrue(d.accept)
         assertFalse(d.hideOld)
-        assertTrue(g.hasAcceptedScene())
-        assertTrue(g.observe(setOf("a", "b", "c", "d"), 10).accept)
+    }
+
+    @Test fun scrollDuringNavigationCannotTrustUnrelatedNewPage() {
+        val g = SceneGuard(200)
+        val old = setOf("old-title", "old-price", "old-shop", "old-option")
+        val next = setOf("new-title", "new-price", "new-shop", "new-option")
+        g.observe(old, 0)
+        assertTrue(g.observe(old, 200).accept)
+        g.onScroll()
+
+        // The same Android window can contain an entirely different WebView page.
+        val first = g.observe(next, 250)
+        assertFalse(first.accept)
+        assertTrue(first.hideOld)
+        assertFalse(g.observe(next, 350).accept)
+        assertTrue(g.observe(next, 455).accept)
+    }
+
+    @Test fun anotherScrollDiscardsPendingMixedHierarchy() {
+        val g = SceneGuard(200)
+        val old = setOf("oldA", "oldB", "oldC")
+        g.observe(old, 0)
+        g.observe(old, 200)
+        g.onScroll()
+
+        assertFalse(g.observe(setOf("oldA", "newA", "newB"), 250).accept)
+        // The page moves again while a partial transition was staged.
+        g.onScroll()
+        assertFalse(g.observe(setOf("newA", "newB", "newC"), 300).accept)
+        assertFalse(g.observe(setOf("newA", "newB", "newC"), 420).accept)
+        assertTrue(g.observe(setOf("newA", "newB", "newC"), 510).accept)
+    }
+
+    @Test fun scrollWithoutAcceptedSceneStillRequiresConfirmation() {
+        val g = SceneGuard(200)
+        g.onScroll()
+        assertFalse(g.observe(setOf("first"), 10).accept)
+        assertFalse(g.hasAcceptedScene())
+        assertTrue(g.observe(setOf("first"), 210).accept)
     }
 }
