@@ -170,6 +170,25 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openPublicPolicyIfConfigured() {
+        val url = getString(R.string.privacy_policy_url).trim()
+        if (!PublicPrivacyPolicy.isValidUrl(url)) {
+            Toast.makeText(this, "Публичная политика ещё не опубликована", Toast.LENGTH_LONG).show()
+            return
+        }
+        openWebPage(url)
+    }
+
+    private fun openWebPage(url: String) {
+        if (!url.startsWith("https://", ignoreCase = true)) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openAccessibilitySettings() {
         try {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -214,19 +233,8 @@ class MainActivity : Activity() {
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Разрешить доступ к экрану Pinduoduo?")
-            .setMessage(
-                "Для перевода приложение читает текст и структуру экранов Pinduoduo " +
-                "через специальные возможности Android. Это может включать видимые " +
-                "сведения о заказах, имена и адреса. Русский перевод отображается " +
-                "поверх китайских надписей.\n\n" +
-                "При оформлении «Как в оригинале» приложение временно делает снимки " +
-                "экрана для подбора цветов и шрифтов, не сохраняя их. Текст переводится " +
-                "на устройстве через Google ML Kit; интернет нужен для загрузки модели. " +
-                "SDK может передавать Google техническую диагностику устройства и приложения, " +
-                "но не текст экранов.\n\n" +
-                "Разрешение можно отозвать в любой момент."
-            )
+            .setTitle(AccessibilityDisclosure.title)
+            .setMessage(AccessibilityDisclosure.message)
             .setNegativeButton("Не согласен", null)
             .setPositiveButton("Согласен") { _, _ ->
                 prefs().edit().putBoolean("access_consent", true).apply()
@@ -383,10 +391,25 @@ class MainActivity : Activity() {
         add(section, title("Снимки экрана", 18f, true), 8)
         add(section, description("Если включена адаптация оформления, снимки используются временно для " +
             "определения цветов и не сохраняются в файл."), 16)
+        add(section, title("Срок хранения и удаление", 18f, true), 8)
+        add(section, description("Снимки экрана не сохраняются. Служба хранит переводы и " +
+            "краткую техническую диагностику в памяти, пока работает; они очищаются " +
+            "при остановке службы. Настройки хранятся на телефоне до удаления " +
+            "данных приложения. Сроки хранения технической телеметрии Google " +
+            "регулируются политикой Google, а не этим приложением."), 16)
         add(section, title("Управление разрешением", 18f, true), 8)
         add(section, description("Вы можете отключить службу и отозвать согласие прямо в приложении " +
-            "или через настройки специальных возможностей Android."))
+            "или через настройки специальных возможностей Android. " +
+            "PDD Переводчик не создаёт отдельный пользовательский аккаунт."))
         panel(parent, section, 14)
+        if (PublicPrivacyPolicy.isValidUrl(getString(R.string.privacy_policy_url))) {
+            add(parent, action("Полная политика конфиденциальности", false) {
+                openPublicPolicyIfConfigured()
+            }, 12)
+        } else {
+            add(parent, description("Полная публичная политика будет размещена перед выпуском " +
+                "приложения в Google Play."), 13)
+        }
         add(parent, action("Открыть специальные возможности Android", false) {
             openAccessibilitySettings()
         }, 10)
@@ -441,8 +464,12 @@ class MainActivity : Activity() {
         add(info, description("Приложение не является официальным продуктом Pinduoduo, " +
             "не связано с его разработчиками и не одобрено ими."), 14)
         add(info, title("Технология перевода", 17f, true), 7)
-        add(info, description("Для перевода неизвестных фраз используется Google ML Kit " +
-            "On-device Translation. Google не является разработчиком PDD Translator."), 14)
+        add(info, description("Для машинного перевода неизвестных фраз используется " +
+            "Google ML Kit On-device Translation (технология Google Translate). " +
+            "PDD Переводчик является независимым приложением и не разработан Google."), 9)
+        add(info, action("О технологии Google Translate", false) {
+            openWebPage("https://translate.google.com")
+        }, 14)
         add(info, title("Возможности и ограничения", 17f, true), 7)
         add(info, description("Перевод доступного текста Pinduoduo выполняется на устройстве. " +
             "Распознавания надписей внутри фотографий нет. Названия брендов, моделей " +
@@ -451,7 +478,12 @@ class MainActivity : Activity() {
             "по китайскому оригиналу перед покупкой."))
         panel(parent, info, 14)
         add(parent, navigation("Как работает приложение") { open(Page.HELP) }, 10)
-        add(parent, navigation("Конфиденциальность") { open(Page.PRIVACY) })
+        add(parent, navigation("Конфиденциальность") { open(Page.PRIVACY) }, 10)
+        if (PublicPrivacyPolicy.isValidUrl(getString(R.string.privacy_policy_url))) {
+            add(parent, action("Полная политика конфиденциальности", false) {
+                openPublicPolicyIfConfigured()
+            })
+        }
     }
 
     private fun copyLog(value: String) {
