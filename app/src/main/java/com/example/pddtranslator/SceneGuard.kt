@@ -26,13 +26,13 @@ class SceneGuard(private val settleMs: Long = 220L) {
     }
 
     /**
-     * Accept a scene without the settle delay. Used after a scroll has already been quiet
-     * for a while, when the page itself is known to be the same.
+     * A scroll makes any pending candidate stale, but does not erase the last
+     * confirmed scene. The next viewport must still pass observe(): it may
+     * belong to a new WebView page even if the Android window ID did not change.
      */
-    fun trust(keys: Set<String>): Decision {
-        accepted = keys
+    fun onScroll() {
         staging = null
-        return Decision(true, false)
+        stagedAt = 0L
     }
 
     /** Minor changes do not blank the overlay; major changes require settling. */
