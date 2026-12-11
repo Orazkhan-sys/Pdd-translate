@@ -148,7 +148,7 @@ object EnglishGlossary {
 
     private val spaces = Regex("\\s+")
     private val stock = Regex("""only ([0-9]+) left""")
-    private val sold = Regex("""([0-9]+(?:[.,][0-9]+)?[kK]?) sold""")
+    private val sold = Regex("""([0-9]+(?:[.,][0-9]+)?[kK]?\+?) sold""")
     private val reviews = Regex("""([0-9]+(?:[.,][0-9]+)?[kK]?) reviews?""")
 
     fun translate(raw: String): String? {
