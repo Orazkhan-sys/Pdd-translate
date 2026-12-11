@@ -116,7 +116,7 @@ object Glossary {
         "牛仔裤" to "Джинсы",
         "排行榜" to "Рейтинг",
         "品质优选" to "Отборное качество",
-        // Verified shopping-interface terminology: only full-label matches are used.
+        // Curated shopping-interface terminology: use only exact whole-label matches.
         "规格" to "Вариант товара",
         "请选择规格" to "Выберите вариант товара",
         "选择规格" to "Выбрать вариант товара",
@@ -128,7 +128,7 @@ object Glossary {
         "尺寸" to "Размеры",
         "重量" to "Вес",
         "容量" to "Объём",
-        "净含量" to "Масса нетто",
+        "净含量" to "Нетто",
         "数量" to "Количество",
         "单价" to "Цена за единицу",
         "总价" to "Общая стоимость",
