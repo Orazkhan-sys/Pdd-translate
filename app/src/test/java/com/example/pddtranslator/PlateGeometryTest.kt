@@ -38,8 +38,24 @@ class PlateGeometryTest {
     @Test fun ellipsisZoneIsTheRightPart() {
         val z = PlateGeometry.zoneBox(box(100, 500, 1100, 600), false, 120)
         assertEquals(1100, z.right)
-        assertEquals(400, z.width())
+        assertEquals(120, z.width()) // exactly the minimum touch target, never 40% of a wide card
+        assertEquals(980, z.left)
         val narrow = PlateGeometry.zoneBox(box(100, 500, 200, 600), false, 120)
         assertEquals(100, narrow.width())   // never wider than the plate itself
+    }
+
+    @Test fun aWideReviewOnlyBlocksItsRightmostTapTarget() {
+        val plate = box(20, 500, 1100, 560)
+        val z = PlateGeometry.zoneBox(plate, false, 132)
+        assertEquals(132, z.width())
+        assertEquals(1100, z.right)
+        assertTrue(z.left > plate.left + plate.width() / 2)
+    }
+
+    @Test fun userExplicitlyChoosingWholePlateStillGetsWholeZone() {
+        val plate = box(20, 500, 1100, 560)
+        val z = PlateGeometry.zoneBox(plate, true, 132)
+        assertEquals(plate.width(), z.width())
+        assertEquals(plate.left, z.left)
     }
 }
