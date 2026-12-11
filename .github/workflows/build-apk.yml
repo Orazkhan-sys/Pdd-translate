@@ -76,7 +76,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload unsigned release AAB (not ready for Google Play)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: PDD-Translator-unsigned-AAB
           path: app/build/outputs/bundle/release/app-release.aab
