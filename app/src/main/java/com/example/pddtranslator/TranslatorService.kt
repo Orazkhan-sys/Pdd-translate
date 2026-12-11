@@ -109,8 +109,7 @@ class TranslatorService : AccessibilityService() {
     // which makes any scan that is still running stale.
     private var scanGeneration = 0
     private var scanRunning = false
-    // After a scroll has stopped the page is the same page: accept its first stable scan at once.
-    private var trustNextScan = false
+    // Scroll keeps the last confirmed scene identity but never bypasses scene validation.
 
     // The look of the original text (colours, size, weight) is read from the screen, locally.
     private val styleCache = LinkedHashMap<String, StyleSampler.Style>()
@@ -240,7 +239,7 @@ class TranslatorService : AccessibilityService() {
      * Clear translator's pending queue so stale ML Kit completions cannot
      * repaint text from the previous page. Also makes a running scan stale.
      */
-    private fun invalidateViewport() {
+    private fun invalidateViewport(resetScene: Boolean = true) {
         scanGeneration++
         expanded.clear()
         handler.removeCallbacks(paintTick)
@@ -249,7 +248,16 @@ class TranslatorService : AccessibilityService() {
         lastFrameHash = 0
         clearOverlay()
         translator?.clearViewport()
-        frameGuard.reset()
+        if (resetScene) {
+            // A new window or page may use the same text with different colors.
+            frameGuard.reset()
+            styleCache.clear()
+            noStyle.clear()
+        } else {
+            // A scroll is still a candidate for a different WebView scene. Keep
+            // the previous confirmed identity for comparison, never trust blindly.
+            frameGuard.onScroll()
+        }
     }
 
     /** Hide old translations without resetting the pending scene confirmation. */
@@ -265,7 +273,6 @@ class TranslatorService : AccessibilityService() {
     private fun leaveTarget() {
         invalidateViewport()
         touchActive = false
-        trustNextScan = false
         targetWindowId = -1
         handler.removeCallbacks(scanTick)
         handler.removeCallbacks(watcherTick)
@@ -299,7 +306,6 @@ class TranslatorService : AccessibilityService() {
                 // A new app/dialog may become active. Do not leave its screen covered
                 // by Pinduoduo labels.
                 invalidateViewport()
-                trustNextScan = false
                 if (isTargetActive()) scheduleScan(NAVIGATION_SETTLE_MS, true)
                 else leaveTarget()
             }
@@ -316,8 +322,7 @@ class TranslatorService : AccessibilityService() {
                 LogStore.countEvent("scroll")
                 lastMovementAt = now()
                 lastScrollEventAt = lastMovementAt
-                invalidateViewport()
-                trustNextScan = true
+                invalidateViewport(resetScene = false)
                 scheduleScan(SCROLL_SETTLE_MS, true)
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -328,7 +333,6 @@ class TranslatorService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 LogStore.countEvent("window")
-                trustNextScan = false
                 invalidateViewport()
                 scheduleScan(NAVIGATION_SETTLE_MS, true)
             }
@@ -542,14 +546,10 @@ class TranslatorService : AccessibilityService() {
         }
         if (generation != scanGeneration) return
 
-        // Requiring a second stable hierarchy keeps old and new pages from being mixed.
-        // After a scroll the page is known to be the same, so no extra settle is needed.
-        val decision = if (trustNextScan) {
-            trustNextScan = false
-            frameGuard.trust(result.anchors)
-        } else {
-            frameGuard.observe(result.anchors, now())
-        }
+        // A scroll may also happen while a WebView navigates within the SAME window.
+        // Compare with the confirmed scene first; do not unconditionally trust a
+        // first post-scroll snapshot (which can contain old + new page content).
+        val decision = frameGuard.observe(result.anchors, now())
         if (!decision.accept) {
             if (decision.hideOld) hideOldFrame()
             scheduleScan(decision.retryAfterMs)
