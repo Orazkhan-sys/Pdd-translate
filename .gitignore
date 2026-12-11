@@ -1,0 +1,24 @@
+# IDE and local tooling
+.idea/
+*.iml
+local.properties
+.DS_Store
+
+# Gradle and Android build output
+.gradle/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Never commit developer keys, tokens or sensitive exports
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.env
+.env.*
+*.log
+hs_err_pid*
+*.hprof

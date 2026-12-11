@@ -2,7 +2,6 @@ package com.example.pddtranslator
 
 object LogStore {
     private val snaps = ArrayList<String>()
-    private val pkgs = ArrayList<String>()
     private val events = LinkedHashMap<String, Int>()
 
     @Synchronized fun add(s: String) {
@@ -16,12 +15,6 @@ object LogStore {
         snaps.clear()
         events.clear()
     }
-    @Synchronized fun seen(pkg: String) {
-        pkgs.remove(pkg)
-        pkgs.add(pkg)
-        while (pkgs.size > 8) pkgs.removeAt(0)
-    }
-    @Synchronized fun seenList(): List<String> = ArrayList(pkgs)
 
     /** Counts of accessibility events actually delivered (diagnostics only). */
     @Synchronized fun countEvent(name: String, amount: Int = 1) {

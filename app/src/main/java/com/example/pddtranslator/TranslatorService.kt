@@ -145,11 +145,16 @@ class TranslatorService : AccessibilityService() {
     }
 
     private fun prefs() = getSharedPreferences("cfg", Context.MODE_PRIVATE)
-    private fun target() = prefs().getString("target", DEFAULT_TARGET) ?: DEFAULT_TARGET
+    private fun target() = DEFAULT_TARGET
     private fun now() = SystemClock.uptimeMillis()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Never inspect accessibility content without an explicit in-app agreement.
+        if (!prefs().getBoolean("access_consent", false)) {
+            disableSelf()
+            return
+        }
         instance = this
         worker = Executors.newSingleThreadExecutor()
         translator = SmartTranslator { scheduleCachedPaint() }.also { it.start() }
@@ -269,6 +274,10 @@ class TranslatorService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (!prefs().getBoolean("access_consent", false)) {
+            disableSelf()
+            return
+        }
         if (event == null) return
         val type = event.eventType
         val pkg = event.packageName?.toString()
@@ -286,8 +295,6 @@ class TranslatorService : AccessibilityService() {
 
         if (!isTarget) {
             if (pkg == packageName && now() < ignoreOwnEventsUntil) return
-            if (pkg != null && pkg != packageName && pkg != "com.android.systemui")
-                LogStore.seen(pkg)
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 // A new app/dialog may become active. Do not leave its screen covered
                 // by Pinduoduo labels.
@@ -298,7 +305,6 @@ class TranslatorService : AccessibilityService() {
             }
             return
         }
-        LogStore.seen(pkg!!)
 
         when (type) {
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
@@ -671,11 +677,13 @@ class TranslatorService : AccessibilityService() {
             if (row.id.isNotEmpty()) sb.append(" #").append(row.id.substringAfterLast('/'))
             if (row.children > 0) sb.append(" c=").append(row.children)
             if (row.vis != row.rect) sb.append(" clipped")
+            // Keep structural diagnostics without copying names, addresses or order details.
             if (row.text.isNotEmpty()) {
-                sb.append(" \"").append(row.text.replace("\n", "\\n")).append('"')
+                sb.append(" textLength=").append(row.text.length)
+                if (Glossary.hasCjk(row.text)) sb.append(" CJK")
             }
             if (row.desc.isNotEmpty() && row.desc != row.text) {
-                sb.append(" desc=\"").append(row.desc.replace("\n", "\\n")).append('"')
+                sb.append(" descriptionLength=").append(row.desc.length)
             }
             sb.append('\n')
         }
