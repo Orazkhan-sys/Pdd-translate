@@ -106,7 +106,7 @@ object TreeWalk {
                 val childBox = walk(child, depth + 1, childClip, sub, st, childGroup, above)
                 parts[i] = sub
                 if (st.occlusion && childBox != null &&
-                    (sub.isNotEmpty() || child.clickable) &&
+                    sub.isNotEmpty() &&
                     childBox.width() >= 24 && childBox.height() >= 24
                 ) above.add(childBox)
             }

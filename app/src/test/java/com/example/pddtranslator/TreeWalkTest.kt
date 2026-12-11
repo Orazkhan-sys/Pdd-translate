@@ -79,6 +79,13 @@ class TreeWalkTest {
         assertEquals(listOf("官方旗舰"), texts(N(0, 0, 1160, 2576, kids = listOf(list, overlay))))
     }
 
+    @Test fun dimmingScrimWithoutTextDoesNotHideThePage() {
+        // a full-screen clickable layer (closes the dialog on tap) is only a dimmer
+        val list = N(0, 0, 1160, 2576, scrollable = true, kids = listOf(N(40, 500, 400, 560, "近期热销")))
+        val scrim = N(0, 0, 1160, 2576, clickable = true)
+        assertEquals(listOf("近期热销"), texts(N(0, 0, 1160, 2576, kids = listOf(list, scrim))))
+    }
+
     @Test fun rowPartlyUnderTheHeaderIsCutNotDropped() {
         val list = N(0, 0, 1160, 2576, scrollable = true, kids = listOf(N(40, 200, 700, 330, "很长的一行文字")))
         val header = N(0, 100, 1160, 265, "Заголовок")

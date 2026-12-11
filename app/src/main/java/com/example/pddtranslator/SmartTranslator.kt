@@ -4,6 +4,7 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import android.os.SystemClock
 import java.util.LinkedHashMap
 
 /**
@@ -18,7 +19,10 @@ class SmartTranslator(private val onChanged: () -> Unit) {
             .build()
     )
     private val viewport = VisibleTranslationQueue(100)
-    private val failed = HashSet<String>()
+    // Failed strings are retried after a while: a model that was not ready yet must not
+    // blacklist a phrase for the rest of the session.
+    private val failedAt = HashMap<String, Long>()
+    private var lastAttempt = 0L
     private val translated = object : LinkedHashMap<String, String>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean =
             size > 600
@@ -34,6 +38,7 @@ class SmartTranslator(private val onChanged: () -> Unit) {
         if (closed || ready || downloading) return
         downloading = true
         error = null
+        lastAttempt = SystemClock.uptimeMillis()
         client.downloadModelIfNeeded()
             .addOnSuccessListener {
                 if (closed) return@addOnSuccessListener
@@ -51,15 +56,16 @@ class SmartTranslator(private val onChanged: () -> Unit) {
 
     fun retry() {
         error = null
-        failed.clear()
+        failedAt.clear()
         start()
     }
 
     fun state(): String = when {
         closed -> "Остановлен"
-        ready -> "Готов (китайский → русский, без OCR)"
+        ready -> "Готов (китайский → русский). Переведено: " + translated.size +
+            ", ошибок: " + failedAt.size + ", в очереди: " + viewport.size()
         downloading -> "Загрузка модели перевода… (требуется интернет)"
-        error != null -> "Ошибка загрузки модели: " + error
+        error != null -> "Ошибка загрузки модели: " + error + ". Повторится сама, нужен интернет."
         else -> "Модель ещё не загружена"
     }
 
@@ -68,10 +74,17 @@ class SmartTranslator(private val onChanged: () -> Unit) {
         if (closed) return
         viewport.replace(texts) { source ->
             Glossary.translate(source) != null ||
-                translated.containsKey(source) || failed.contains(source) ||
+                translated.containsKey(source) || isFailed(source) ||
                 source == inflight || !Glossary.hasCjk(source)
         }
-        if (ready) drain() else if (!downloading && error == null && viewport.size() > 0) start()
+        if (ready) {
+            drain()
+        } else if (!downloading && viewport.size() > 0 &&
+            (error == null || SystemClock.uptimeMillis() - lastAttempt >= RETRY_DOWNLOAD_MS)
+        ) {
+            // No internet when the service started must not switch translation off for good.
+            start()
+        }
     }
 
     /** No pending work from previous tabs or off-screen scrolled content. */
@@ -89,7 +102,19 @@ class SmartTranslator(private val onChanged: () -> Unit) {
         return translated[source]
     }
 
-    fun isFailed(source: String): Boolean = source.trim() in failed
+    fun isFailed(source: String): Boolean {
+        val at = failedAt[source.trim()] ?: return false
+        return SystemClock.uptimeMillis() - at < RETRY_FAILED_MS
+    }
+
+    private fun markFailed(source: String) {
+        failedAt[source] = SystemClock.uptimeMillis()
+    }
+
+    private companion object {
+        const val RETRY_DOWNLOAD_MS = 20_000L
+        const val RETRY_FAILED_MS = 60_000L
+    }
 
     private fun drain() {
         if (closed || !ready || working) return
@@ -101,7 +126,7 @@ class SmartTranslator(private val onChanged: () -> Unit) {
                 if (closed) return@addOnSuccessListener
                 val text = result.trim()
                 if (text.isNotEmpty() && text != source) translated[source] = text
-                else failed.add(source)
+                else markFailed(source)
                 working = false
                 inflight = null
                 if (viewport.isVisible(source)) onChanged()
@@ -109,7 +134,7 @@ class SmartTranslator(private val onChanged: () -> Unit) {
             }
             .addOnFailureListener {
                 if (closed) return@addOnFailureListener
-                failed.add(source)
+                markFailed(source)
                 working = false
                 inflight = null
                 if (viewport.isVisible(source)) onChanged()
