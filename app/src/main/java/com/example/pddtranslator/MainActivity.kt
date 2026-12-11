@@ -221,7 +221,10 @@ class MainActivity : Activity() {
             .setNegativeButton("Не сейчас", null)
             .setPositiveButton("Согласен") { _, _ ->
                 prefs().edit().putBoolean("access_consent", true).apply()
-                if (isLikelySideloaded()) {
+                val needSetupHint = isLikelySideloaded() &&
+                    !prefs().getBoolean("sideload_setup_hint_seen", false)
+                if (needSetupHint) {
+                    prefs().edit().putBoolean("sideload_setup_hint_seen", true).apply()
                     showRestrictedSettingsHelp()
                 } else {
                     openAccessibilitySettings()
