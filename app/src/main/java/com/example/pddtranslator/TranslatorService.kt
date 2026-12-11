@@ -208,6 +208,9 @@ class TranslatorService : AccessibilityService() {
         removeOverlay()
         translator?.close()
         translator = null
+        // Diagnostics may contain information about the current shopping UI.
+        // Never retain them after Accessibility is disabled or destroyed.
+        LogStore.clear()
         instance = null
     }
 
@@ -705,6 +708,14 @@ class TranslatorService : AccessibilityService() {
 
     private fun stylesActive(): Boolean = stylesEnabled() && now() >= stylesPausedUntil
 
+    /** Screenshot access is limited to the current, explicitly consented store window. */
+    private fun isConsentedTargetWindow(expectedId: Int): Boolean {
+        if (!prefs().getBoolean("access_consent", false)) return false
+        val current = rootInActiveWindow ?: return false
+        return current.packageName?.toString() == target() &&
+            current.windowId == expectedId
+    }
+
     fun styleStatus(): String = when {
         Build.VERSION.SDK_INT < 30 -> "нужен Android 11 или новее"
         !prefs().getBoolean("styles", true) -> "выключено"
@@ -737,6 +748,9 @@ class TranslatorService : AccessibilityService() {
 
     @TargetApi(30)
     private fun captureStyles(need: List<Placement>, generation: Int) {
+        val expectedWindow = targetWindowId
+        if (expectedWindow == -1 || generation != scanGeneration ||
+            !isConsentedTargetWindow(expectedWindow)) return
         shotInFlight = true
         lastShotAt = now()
         val keys = need.map { it.styleKey }
@@ -748,6 +762,20 @@ class TranslatorService : AccessibilityService() {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        // A new application or window can appear while Android is
+                        // capturing the display. Discard the hardware buffer BEFORE
+                        // reading any pixels if the user left Pinduoduo.
+                        if (generation != scanGeneration ||
+                            !isConsentedTargetWindow(expectedWindow)) {
+                            try {
+                                screenshot.hardwareBuffer.close()
+                            } catch (_: Exception) {
+                                // Buffer may already have been closed by the platform.
+                            }
+                            shotInFlight = false
+                            handler.removeCallbacks(shotTimeout)
+                            return
+                        }
                         var shot: Bitmap? = null
                         try {
                             val hardware = Bitmap.wrapHardwareBuffer(
