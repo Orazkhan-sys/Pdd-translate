@@ -1,7 +1,5 @@
 package com.example.pddtranslator
 
-import java.util.Locale
-
 /**
  * A cautious script-aware source selector. No Language ID network/model needed.
  * The Chinese route takes precedence for mixed Chinese/English UI phrases.
@@ -15,8 +13,8 @@ object TranslationRouter {
     private val sizing = Regex("""(?i)^(?:XXXL|XXL|XL|XS|XXS|S|M|L|XXS/XS|ONE SIZE|US ?[0-9]+|EU ?[0-9]+)$""")
     private val units = Regex("""(?i)^(?:[0-9]+(?:[.,][0-9]+)?(?:GB|TB|MB|W|KW|V|A|CM|MM|KG|ML|L|IN|PCS)|[0-9]+[xX][0-9]+)$""")
     private val codes = Regex("""(?i)^(?:[A-Z]+[-_][A-Z0-9-]+|[A-Z]{1,5}[0-9]{2,}[A-Z0-9-]*)$""")
-    private val brands = Regex("""(?i)^(?:nike|adidas|apple|iphone|ipad|samsung|xiaomi|huawei|honor|poco|lenovo|dell|pinduoduo|temu|shein|alipay|paypal|wechat)\\b""")
-    private val urls = Regex("""(?i)(?:https?://|www\\.|\\S+@\\S+|#[A-Za-z0-9_-]+)""")
+    private val brands = Regex("""(?i)^(?:nike|adidas|apple|iphone|ipad|samsung|xiaomi|huawei|honor|poco|lenovo|dell|pinduoduo|temu|shein|alipay|paypal|wechat)\b""")
+    private val urls = Regex("""(?i)(?:https?://|www\.|\S+@\S+|#[A-Za-z0-9_-]+)""")
 
     fun source(raw: String): Source {
         val s = raw.trim()
