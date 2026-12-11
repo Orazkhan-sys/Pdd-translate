@@ -83,12 +83,12 @@ class SearchResultsImeRegressionTest {
             override val drawingOrder = 0
             override val childCount = 2
             override fun child(i: Int): TreeWalk.Node? {
-                val top = if (i == 0) 320 else 910
+                val yTop = if (i == 0) 320 else 910
                 return object : TreeWalk.Node {
                     override val left = 20
-                    override val top = top
+                    override val top = yTop
                     override val right = 430
-                    override val bottom = top + 50
+                    override val bottom = yTop + 50
                     override val visibleToUser = true
                     override val scrollable = false
                     override val clickable = false
