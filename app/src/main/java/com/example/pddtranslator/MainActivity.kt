@@ -227,7 +227,7 @@ class MainActivity : Activity() {
         add(steps, description("1. Разрешите доступ через специальные возможности Android.\n" +
             "2. Откройте Pinduoduo.\n" +
             "3. Перевод появится поверх китайских надписей."), 13)
-        add(steps, description("Текст внутри фотографий пока не распознаётся."), 13f)
+        add(steps, description("Текст внутри фотографий пока не распознаётся.", 13f))
         panel(parent, steps)
 
         add(parent, navigation("Настройки перевода") { open(Page.SETTINGS) }, 10)
