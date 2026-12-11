@@ -37,9 +37,34 @@ class AccessibilityTextFilterTest {
     }
 
     @Test fun ignoreForeignAndNonLeafAlt() {
-        assertNull(pick(text = "2026 Winter New Women's Jacket"))
+        assertEquals("2026 Winter New Women's Jacket", pick(text = "2026 Winter New Women's Jacket"))
         assertNull(pick(desc = "立即购买", count = 2))
         assertNull(pick(text = ""))
+    }
+
+    @Test fun translatesEnglishLabelsButNotMediaAlt() {
+        assertEquals("Free shipping", pick(text = "Free shipping", cls = "TextView"))
+        assertEquals("Size", pick(text = "Size", cls = "TextView"))
+        assertEquals("Only 3 left", pick(text = "Only 3 left", cls = "TextView"))
+        assertEquals("Lightweight breathable cotton jacket", pick(text = "Lightweight breathable cotton jacket", cls = "TextView"))
+        assertNull(pick(desc = "Product image", cls = "View"))
+        assertNull(pick(desc = "Product style image", cls = "View"))
+        assertNull(pick(desc = "Image 2", cls = "View"))
+        assertNull(pick(desc = "Play video", cls = "ImageView"))
+        assertNull(pick(desc = "Women's casual jacket", cls = "ImageView"))
+        assertNull(pick(desc = "Winter cotton jacket", width = 980, height = 670))
+    }
+
+    @Test fun skipEnglishBrandAndModels() {
+        assertNull(pick(text = "Nike"))
+        assertNull(pick(text = "Nike Air Max 270"))
+        assertNull(pick(text = "iPhone 16 Pro Max"))
+        assertNull(pick(text = "XL"))
+        assertNull(pick(text = "128GB"))
+        assertNull(pick(text = "USB-C"))
+        assertNull(pick(text = "MX1234"))
+        assertNull(pick(text = "https://shop.example.com/item"))
+        assertNull(pick(text = "Анна Иванова"))
     }
 
     @Test fun doNotTranslateShortMixedNames() {

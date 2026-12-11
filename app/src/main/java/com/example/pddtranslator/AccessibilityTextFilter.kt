@@ -39,6 +39,15 @@ object AccessibilityTextFilter {
         if (s in decorativeLabels || numberedMediaLabel.matches(s)) return true
         // "Style" and "Play" should be omitted when they are ALT-only labels.
         if (descriptionOnly && s in setOf("风格", "商品风格", "款式", "播放按钮", "视频按钮")) return true
+        // English ALT text must not turn into floating Russian product-image labels.
+        val english = value.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        if (descriptionOnly && (english in setOf(
+                "style", "style image", "product image", "product photo",
+                "product picture", "play", "play video", "video",
+                "thumbnail", "cover image", "gallery", "product style image",
+                "product details image", "product video", "banner"
+            ) || Regex("""^(?:product |style |detail |cover )?(?:image|photo|picture|video|thumbnail)\s*[0-9]+(?:/[0-9]+)?$""").matches(english))
+        ) return true
         return false
     }
 
@@ -69,7 +78,7 @@ object AccessibilityTextFilter {
             else if (childCount == 0) description.trim()
             else return null
 
-        if (source.isEmpty() || !Glossary.hasCjk(source)) return null
+        if (source.isEmpty() || !TranslationRouter.isTranslatable(source)) return null
         // Short strings that mix Cyrillic with ideographs are user names ("Анна 安娜").
         // Translating them gives "Анна Анна", so leave names alone.
         if (cyrillic.containsMatchIn(source) && source.length <= 30) return null

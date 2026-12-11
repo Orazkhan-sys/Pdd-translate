@@ -1,104 +1,147 @@
 package com.example.pddtranslator
 
+import android.os.SystemClock
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
-import android.os.SystemClock
 import java.util.LinkedHashMap
 
 /**
- * ML Kit runs off the UI thread. Never queue old screens or repaint an old viewport.
- * No OCR, screenshots or network translation requests.
+ * Two independent on-device ML Kit lanes: Chinese→Russian and English→Russian.
+ * Each lane has its own visible queue and download state, so an English model
+ * download never stalls an already-working Chinese translation.
+ * No OCR or remote text-translation API is used.
  */
 class SmartTranslator(private val onChanged: () -> Unit) {
-    private val client: Translator = Translation.getClient(
-        TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.CHINESE)
-            .setTargetLanguage(TranslateLanguage.RUSSIAN)
-            .build()
-    )
-    private val viewport = VisibleTranslationQueue(100)
-    // Failed strings are retried after a while: a model that was not ready yet must not
-    // blacklist a phrase for the rest of the session.
-    private val failedAt = HashMap<String, Long>()
-    private var lastAttempt = 0L
+    private class Lane(sourceLanguage: String) {
+        val client: Translator = Translation.getClient(
+            TranslatorOptions.Builder()
+                .setSourceLanguage(sourceLanguage)
+                .setTargetLanguage(TranslateLanguage.RUSSIAN)
+                .build()
+        )
+        val viewport = VisibleTranslationQueue(100)
+        var ready = false
+        var downloading = false
+        var working = false
+        var inflight: String? = null
+        var lastAttempt = 0L
+        var error: String? = null
+    }
+
+    private val chinese = Lane(TranslateLanguage.CHINESE)
+    private val english = Lane(TranslateLanguage.ENGLISH)
+
+    // Source phrases may contain order details; this LRU is strictly in-memory.
     private val translated = object : LinkedHashMap<String, String>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean =
             size > 600
     }
-    private var downloading = false
-    private var ready = false
-    private var working = false
-    private var inflight: String? = null
+    private val failedAt = HashMap<String, Long>()
     private var closed = false
-    private var error: String? = null
+
+    private companion object {
+        const val RETRY_DOWNLOAD_MS = 20_000L
+        const val RETRY_FAILED_MS = 60_000L
+    }
 
     fun start() {
-        if (closed || ready || downloading) return
-        downloading = true
-        error = null
-        lastAttempt = SystemClock.uptimeMillis()
-        client.downloadModelIfNeeded()
+        // Keep existing behaviour: prepare Chinese as soon as service starts.
+        startLane(chinese)
+    }
+
+    private fun startLane(lane: Lane) {
+        if (closed || lane.ready || lane.downloading) return
+        lane.downloading = true
+        lane.error = null
+        lane.lastAttempt = SystemClock.uptimeMillis()
+        lane.client.downloadModelIfNeeded()
             .addOnSuccessListener {
                 if (closed) return@addOnSuccessListener
-                downloading = false
-                ready = true
-                drain()
+                lane.downloading = false
+                lane.ready = true
+                drain(lane)
+                onChanged()
             }
             .addOnFailureListener { e ->
                 if (closed) return@addOnFailureListener
-                downloading = false
-                error = e.localizedMessage ?: "Не удалось загрузить языковую модель"
+                lane.downloading = false
+                lane.error = e.localizedMessage ?: "Не удалось загрузить языковую модель"
                 onChanged()
             }
     }
 
     fun retry() {
-        error = null
+        if (closed) return
         failedAt.clear()
-        start()
+        chinese.error = null
+        english.error = null
+        startLane(chinese)
+        if (english.viewport.size() > 0) startLane(english)
     }
 
-    fun state(): String = when {
-        closed -> "Остановлен"
-        ready -> "Готов (китайский → русский). Переведено: " + translated.size +
-            ", ошибок: " + failedAt.size + ", в очереди: " + viewport.size()
-        downloading -> "Загрузка модели перевода… (требуется интернет)"
-        error != null -> "Ошибка загрузки модели: " + error + ". Повторится сама, нужен интернет."
-        else -> "Модель ещё не загружена"
+    private fun laneStatus(name: String, lane: Lane): String = when {
+        closed -> name + ": остановлен"
+        lane.ready -> name + ": готов"
+        lane.downloading -> name + ": загрузка модели…"
+        lane.error != null -> name + ": ошибка загрузки (нужен интернет)"
+        else -> name + ": при первом использовании"
     }
 
-    /** Call once per settled screen scan; order is top-to-bottom reading order. */
+    fun state(): String =
+        laneStatus("Китайский", chinese) + " · " + laneStatus("Английский", english) +
+            ". Переведено: " + translated.size +
+            ", ошибок: " + failedAt.size +
+            ", в очереди: " + (chinese.viewport.size() + english.viewport.size())
+
+    /** Replaces both queues atomically from a single accepted viewport scan. */
     fun updateVisibleTexts(texts: Collection<String>) {
         if (closed) return
-        viewport.replace(texts) { source ->
-            Glossary.translate(source) != null ||
-                translated.containsKey(source) || isFailed(source) ||
-                source == inflight || !Glossary.hasCjk(source)
+        val zh = ArrayList<String>()
+        val en = ArrayList<String>()
+        for (raw in texts) {
+            when (TranslationRouter.source(raw)) {
+                TranslationRouter.Source.CHINESE -> zh.add(raw)
+                TranslationRouter.Source.ENGLISH -> en.add(raw)
+                TranslationRouter.Source.NONE -> Unit
+            }
         }
-        if (ready) {
-            drain()
-        } else if (!downloading && viewport.size() > 0 &&
-            (error == null || SystemClock.uptimeMillis() - lastAttempt >= RETRY_DOWNLOAD_MS)
-        ) {
-            // No internet when the service started must not switch translation off for good.
-            start()
+        chinese.viewport.replace(zh) { shouldSkip(it, chinese) }
+        english.viewport.replace(en) { shouldSkip(it, english) }
+
+        for (lane in listOf(chinese, english)) {
+            if (lane.ready) {
+                drain(lane)
+            } else if (!lane.downloading && lane.viewport.size() > 0 &&
+                (lane.error == null ||
+                    SystemClock.uptimeMillis() - lane.lastAttempt >= RETRY_DOWNLOAD_MS)
+            ) {
+                // Load English lazily on the first actual English phrase.
+                startLane(lane)
+            }
         }
     }
 
-    /** No pending work from previous tabs or off-screen scrolled content. */
+    private fun shouldSkip(source: String, lane: Lane): Boolean =
+        Glossary.translate(source) != null ||
+            EnglishGlossary.translate(source) != null ||
+            translated.containsKey(source) || isFailed(source) ||
+            source == lane.inflight
+
+    /** Drop pending work from all previous tabs, screens and scroll positions. */
     fun clearViewport() {
-        viewport.clear()
-        // An already running ML Kit Task cannot be cancelled; it may fill the
-        // cache, but it cannot trigger a repaint unless this text is visible again.
+        chinese.viewport.clear()
+        english.viewport.clear()
     }
 
-    /** Returns only existing translations, never starts work or changes viewport. */
+    /** Return cached/local dictionary text only; never launch a translation here. */
     fun lookup(raw: String): String? {
+        if (closed) return null
         Glossary.translate(raw)?.let { return it }
+        EnglishGlossary.translate(raw)?.let { return it }
         val source = raw.trim()
-        if (closed || !Glossary.hasCjk(source)) return null
+        if (!TranslationRouter.isTranslatable(source)) return null
         return translated[source]
     }
 
@@ -111,51 +154,48 @@ class SmartTranslator(private val onChanged: () -> Unit) {
         failedAt[source] = SystemClock.uptimeMillis()
     }
 
-    private companion object {
-        const val RETRY_DOWNLOAD_MS = 20_000L
-        const val RETRY_FAILED_MS = 60_000L
-    }
-
-    private fun drain() {
-        if (closed || !ready || working) return
-        val source = viewport.poll() ?: return
-        working = true
-        inflight = source
-        client.translate(source)
+    private fun drain(lane: Lane) {
+        if (closed || !lane.ready || lane.working) return
+        val source = lane.viewport.poll() ?: return
+        lane.working = true
+        lane.inflight = source
+        lane.client.translate(source)
             .addOnSuccessListener { result ->
                 if (closed) return@addOnSuccessListener
-                val text = result.trim()
-                if (text.isNotEmpty() && text != source) translated[source] = text
-                else markFailed(source)
-                working = false
-                inflight = null
-                if (viewport.isVisible(source)) onChanged()
-                drain()
+                val resultText = result.trim()
+                if (resultText.isNotEmpty() && resultText != source) {
+                    translated[source] = resultText
+                } else {
+                    markFailed(source)
+                }
+                lane.working = false
+                lane.inflight = null
+                if (lane.viewport.isVisible(source)) onChanged()
+                drain(lane)
             }
             .addOnFailureListener {
                 if (closed) return@addOnFailureListener
                 markFailed(source)
-                working = false
-                inflight = null
-                if (viewport.isVisible(source)) onChanged()
-                drain()
+                lane.working = false
+                lane.inflight = null
+                if (lane.viewport.isVisible(source)) onChanged()
+                drain(lane)
             }
     }
 
     fun close() {
         if (closed) return
         closed = true
-        // Pinduoduo may expose addresses, names or order information in text
-        // that passes through ML Kit. Release all in-process copies when the
-        // user turns the service off; no new results are accepted after close.
-        viewport.clear()
+        clearViewport()
         translated.clear()
         failedAt.clear()
-        inflight = null
-        ready = false
-        downloading = false
-        working = false
-        error = null
-        client.close()
+        for (lane in listOf(chinese, english)) {
+            lane.inflight = null
+            lane.ready = false
+            lane.downloading = false
+            lane.working = false
+            lane.error = null
+            lane.client.close()
+        }
     }
 }
