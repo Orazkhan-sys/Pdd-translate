@@ -27,7 +27,10 @@ object PlateGeometry {
             val left = rect.left - (w - rect.width()) / 2
             return GrowLimit.Box(left, top, left + w, top + h)
         }
-        val w = minOf(rect.width(), maxOf(minTouch, (rect.width() * 0.4f).toInt()))
+        // Only the minimum-size ellipsis target captures taps. A previous 40%
+        // capture zone swallowed swipes over large product cards and reviews.
+        // The visual overlay itself remains non-touchable.
+        val w = minOf(rect.width(), minTouch)
         return GrowLimit.Box(rect.right - w, top, rect.right, top + h)
     }
 }
