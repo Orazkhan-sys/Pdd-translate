@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,6 +97,7 @@ class TranslatorService : AccessibilityService() {
     private var touchStartedAt = 0L
     private var watcherActive = false
     private var targetWindowId = -1
+    private var lastImeVisibleBottom = -1
     private var placements: List<Placement> = emptyList()
     private var lastFrameHash = 0
     private var lastFrameCount = -1
@@ -156,6 +158,7 @@ class TranslatorService : AccessibilityService() {
             return
         }
         instance = this
+        lastImeVisibleBottom = inputMethodVisibleBottom()
         worker = Executors.newSingleThreadExecutor()
         translator = SmartTranslator { scheduleCachedPaint() }.also { it.start() }
         val view = OverlayView(this)
@@ -235,6 +238,43 @@ class TranslatorService : AccessibilityService() {
     private fun isTargetActive(): Boolean =
         rootInActiveWindow?.packageName?.toString() == target()
 
+    /**
+     * Inspect only the OS window TYPE and screen bounds, never the keyboard
+     * text or its accessibility nodes. Interactive windows need the XML flag
+     * flagRetrieveInteractiveWindows to be enumerated on Android 8+.
+     */
+    private fun inputMethodVisibleBottom(): Int {
+        val dm = resources.displayMetrics
+        val screen = GrowLimit.Box(0, 0, dm.widthPixels, dm.heightPixels)
+        val ime = try {
+            windows.orEmpty()
+                .filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                .map {
+                    val r = Rect()
+                    it.getBoundsInScreen(r)
+                    GrowLimit.Box(r.left, r.top, r.right, r.bottom)
+                }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return InputMethodOcclusion.visibleBottom(screen, ime)
+    }
+
+    /**
+     * Hide stale plates immediately when IME appears, rescan only the visible
+     * store area above it. Window change events also fire for overlay windows;
+     * compare actual keyboard geometry before invalidating to avoid flicker.
+     */
+    private fun refreshInputMethodVisibility(): Boolean {
+        val visibleBottom = inputMethodVisibleBottom()
+        if (visibleBottom == lastImeVisibleBottom) return false
+        lastImeVisibleBottom = visibleBottom
+        LogStore.countEvent("imeGeometry")
+        invalidateViewport()
+        if (isTargetActive()) scheduleScan(80L, true) else leaveTarget()
+        return true
+    }
+
     /** Remove plates AND their touch windows: a touch window must never outlive its page. */
     private fun clearOverlay() {
         overlay?.clear()
@@ -297,6 +337,13 @@ class TranslatorService : AccessibilityService() {
         val type = event.eventType
         val pkg = event.packageName?.toString()
         val isTarget = pkg == target()
+
+        // Keyboard is a separate Android window; it need not generate an event
+        // with Pinduoduo's package name. Never place an overlay above the IME.
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            refreshInputMethodVisibility()
+            return
+        }
 
         // Some devices report touch end with no application package.
         if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
@@ -436,11 +483,18 @@ class TranslatorService : AccessibilityService() {
         val density = resources.displayMetrics.density
         val topInset = statusBarHeight()
         val useOcclusion = prefs().getBoolean("occlusion", true)
+        // A vendor can omit TYPE_WINDOWS_CHANGED. The scan itself is another
+        // chance to notice keyboard visibility and invalidate stale positions.
+        val keyboardBottom = inputMethodVisibleBottom()
+        if (keyboardBottom != lastImeVisibleBottom) {
+            lastImeVisibleBottom = keyboardBottom
+            invalidateViewport()
+        }
         scanRunning = true
         try {
             executor.execute {
                 val result = try {
-                    computeScan(root, density, topInset, useOcclusion)
+                    computeScan(root, density, topInset, useOcclusion, keyboardBottom)
                 } catch (e: Exception) {
                     null
                 }
@@ -458,10 +512,12 @@ class TranslatorService : AccessibilityService() {
 
     /** Runs on the worker thread: only reads the tree and does pure computation. */
     private fun computeScan(
-        root: AccessibilityNodeInfo, density: Float, topInset: Int, useOcclusion: Boolean
+        root: AccessibilityNodeInfo, density: Float, topInset: Int, useOcclusion: Boolean,
+        keyboardBottom: Int
     ): ScanResult {
         val screenClip = Rect()
         root.getBoundsInScreen(screenClip)
+        screenClip.bottom = minOf(screenClip.bottom, keyboardBottom)
         val state = TreeWalk.State(useOcclusion)
         // Nothing under the status bar is readable: list rows scrolled up behind it stay hidden.
         val walkClip = GrowLimit.Box(
@@ -591,6 +647,8 @@ class TranslatorService : AccessibilityService() {
             return
         }
         if (now() - lastMovementAt < SCROLL_SETTLE_MS) return
+        if (refreshInputMethodVisibility()) return
+        val keyboardBottom = lastImeVisibleBottom
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != target() ||
             (targetWindowId != -1 && root.windowId != targetWindowId)) {
@@ -602,6 +660,9 @@ class TranslatorService : AccessibilityService() {
         val allowGrow = prefs().getBoolean("grow", false)
         val styles = stylesActive()
         for (placement in placements) {
+            // The IME is a separate window above the Pinduoduo application.
+            // Do not draw even partially clipped old labels over its keys.
+            if (keyboardBottom > 0 && placement.rect.bottom > keyboardBottom) continue
             val translation = translator?.lookup(placement.source)
                 ?: Glossary.translate(placement.source)
             if (translation == null) {
