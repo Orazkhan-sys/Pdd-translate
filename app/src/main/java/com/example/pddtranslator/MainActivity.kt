@@ -1,6 +1,7 @@
 package com.example.pddtranslator
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,7 +14,6 @@ import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,7 +22,6 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var modelStatusView: TextView
-    private lateinit var targetEdit: EditText
     private val handler = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
@@ -32,6 +31,33 @@ class MainActivity : Activity() {
     }
 
     private fun prefs() = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+
+    private fun requestAccessibilityWithConsent() {
+        if (prefs().getBoolean("access_consent", false)) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Разрешение на доступ к экрану")
+            .setMessage(
+                "Для перевода Pinduoduo приложение использует службу специальных возможностей Android. " +
+                "Она читает видимый текст и структуру экрана Pinduoduo, включая сведения о заказе, " +
+                "если они показаны, и отображает русский перевод поверх китайского текста.\n\n" +
+                "При включённой настройке оформления сервис также делает временные снимки экрана " +
+                "для определения цветов и шрифтов. Снимки обрабатываются только на устройстве " +
+                "и не сохраняются. Текст переводится локально с помощью Google ML Kit; " +
+                "интернет требуется для загрузки языковой модели.\n\n" +
+                "Доступ применяется только к Pinduoduo. Его можно отключить в системных " +
+                "настройках специальных возможностей в любое время.\n\n" +
+                "Нажимая «Согласен», вы разрешаете описанную обработку."
+            )
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Согласен, продолжить") { _, _ ->
+                prefs().edit().putBoolean("access_consent", true).apply()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .show()
+    }
     private fun button(label: String, onClick: () -> Unit): Button {
         val b = Button(this)
         b.text = label
@@ -68,21 +94,17 @@ class MainActivity : Activity() {
             TranslatorService.instance?.retryTranslationModel()
             refresh()
         })
-        root.addView(button("1. Открыть настройки доступности") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        root.addView(button("1. Разрешить перевод через специальные возможности") {
+            requestAccessibilityWithConsent()
         })
         root.addView(label("Найдите «PDD Переводчик» и включите. Если переключатель серый, разрешите ограниченные настройки приложения."))
-        root.addView(label("\n2. Пакет приложения, которое переводим:"))
-        targetEdit = EditText(this)
-        targetEdit.setSingleLine()
-        targetEdit.setText(prefs().getString("target", TranslatorService.DEFAULT_TARGET))
-        root.addView(targetEdit)
-        root.addView(button("Сохранить пакет") {
-            val v = targetEdit.text.toString().trim()
-            if (v.isNotEmpty()) {
-                prefs().edit().putString("target", v).apply()
-                refresh()
-            }
+        root.addView(label("\n2. Переводимое приложение: Pinduoduo (фиксировано для безопасности)."))
+        root.addView(button("Остановить перевод и отозвать согласие") {
+            prefs().edit().putBoolean("access_consent", false).apply()
+            LogStore.clear()
+            TranslatorService.instance?.disableSelf()
+            Toast.makeText(this, "Согласие отозвано. При необходимости выключите службу в настройках Android.", Toast.LENGTH_LONG).show()
+            refresh()
         })
         root.addView(label("После включения сервиса откройте Pinduoduo и вернитесь сюда, если перевод не появляется."))
         val cb = CheckBox(this)
@@ -128,7 +150,7 @@ class MainActivity : Activity() {
         }
         root.addView(whole)
         root.addView(label("\n3. Лог (для отладки)"))
-        root.addView(label("В логе бывают текст экрана оформления заказа, адрес и имя. Не публикуйте его, отправляйте только тем, кому доверяете."))
+        root.addView(label("Диагностика содержит только структуру элементов и длины текста, без самого текста заказа, имён и адресов."))
         root.addView(button("Скопировать последний снимок") { copy(LogStore.last()) })
         root.addView(button("Скопировать все снимки") { copy(LogStore.all()) })
         root.addView(button("Очистить лог и счётчики событий") { LogStore.clear(); refresh() })
@@ -163,12 +185,11 @@ class MainActivity : Activity() {
     }
     private fun refresh() {
         val on = TranslatorService.instance != null
-        val seen = LogStore.seenList()
         modelStatusView.text = "Перевод: " + (TranslatorService.instance?.translationStatus()
             ?: "Включите сервис доступности")
         statusView.text = "Сервис: " + (if (on) "включён" else "выключен") +
-            "\nЦелевое приложение: " + prefs().getString("target", TranslatorService.DEFAULT_TARGET) +
-            "\nНедавно виденные приложения: " + (if (seen.isEmpty()) "—" else seen.joinToString(", ")) +
+            "\nЦелевое приложение: " + TranslatorService.DEFAULT_TARGET +
+            "\nСогласие на чтение экрана: " + (if (prefs().getBoolean("access_consent", false)) "дано" else "не дано") +
             "\nСнимков в логе: " + LogStore.count() +
             "\nСобытия Pinduoduo: " + LogStore.eventSummary() +
             "\nЦвета и шрифт с экрана: " + (TranslatorService.instance?.styleStatus() ?: "—")
