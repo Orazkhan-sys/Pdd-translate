@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PDD Переводчик</string>
-    <string name="service_description">Читает текст Pinduoduo через Accessibility и показывает русский перевод поверх него. Без OCR.</string>
+    <string name="service_description">Читает видимый китайский и английский текст Pinduoduo через специальные возможности Android и показывает перевод на русский. При включённом оформлении временно использует снимки экрана. Без OCR.</string>
+    <!-- BLOCKER: Insert verified HTTPS public policy URL before release. Intentionally blank; no fabricated link. -->
+    <string name="privacy_policy_url" translatable="false"></string>
 </resources>
