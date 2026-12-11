@@ -4,11 +4,11 @@ plugins {
 }
 android {
     namespace = "com.example.pddtranslator"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.example.pddtranslator"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = 10
         versionName = "0.5.1"
     }
