@@ -143,8 +143,19 @@ class SmartTranslator(private val onChanged: () -> Unit) {
     }
 
     fun close() {
+        if (closed) return
         closed = true
+        // Pinduoduo may expose addresses, names or order information in text
+        // that passes through ML Kit. Release all in-process copies when the
+        // user turns the service off; no new results are accepted after close.
         viewport.clear()
+        translated.clear()
+        failedAt.clear()
+        inflight = null
+        ready = false
+        downloading = false
+        working = false
+        error = null
         client.close()
     }
 }
