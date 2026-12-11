@@ -2,6 +2,7 @@ package com.example.pddtranslator
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,6 +18,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
@@ -42,6 +45,7 @@ class MainActivity : Activity() {
     )
 
     private var page = Page.HOME
+    private var systemBackCallback: OnBackInvokedCallback? = null
     private var statusView: TextView? = null
     private var modelStatusView: TextView? = null
     private var primaryActionView: Button? = null
@@ -392,6 +396,17 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 13+ routes Back gestures via OnBackInvokedDispatcher.
+        // Keep the older onBackPressed override strictly for Android 12 and below.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback {
+                if (page == Page.HOME) finish() else open(Page.HOME)
+            }
+            systemBackCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback
+            )
+        }
         render()
     }
 
@@ -406,7 +421,19 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    @Deprecated("Deprecated in Android platform; retained for navigation on supported API levels")
+    override fun onDestroy() {
+        handler.removeCallbacks(ticker)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            systemBackCallback?.let {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+            systemBackCallback = null
+        }
+        super.onDestroy()
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Used only on Android 12 and earlier for legacy Back navigation")
     override fun onBackPressed() {
         if (page != Page.HOME) open(Page.HOME) else super.onBackPressed()
     }
