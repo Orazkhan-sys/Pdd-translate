@@ -11,7 +11,7 @@ import java.util.LinkedHashMap
  * Two independent on-device ML Kit lanes: Chinese→Russian and English→Russian.
  * Each lane has its own visible queue and download state, so an English model
  * download never stalls an already-working Chinese translation.
- * No OCR or remote text-translation API is used.
+ * Accessibility and verified OCR phrases share one memory-only translation cache.
  */
 class SmartTranslator(private val onChanged: () -> Unit) {
     private class Lane(sourceLanguage: String) {
@@ -34,10 +34,8 @@ class SmartTranslator(private val onChanged: () -> Unit) {
     private val english = Lane(TranslateLanguage.ENGLISH)
 
     // Source phrases may contain order details; this LRU is strictly in-memory.
-    private val translated = object : LinkedHashMap<String, String>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean =
-            size > 600
-    }
+    private val translated = TranslationMemory()
+    private var visibleCaptionInputs: Set<String> = emptySet()
     private val failedAt = HashMap<String, Long>()
     private var visibleChinese: Set<String> = emptySet()
     private var visibleEnglish: Set<String> = emptySet()
@@ -101,8 +99,9 @@ class SmartTranslator(private val onChanged: () -> Unit) {
             ", в очереди: " + (chinese.viewport.size() + english.viewport.size())
 
     /** Replaces both queues atomically from a single accepted viewport scan. */
-    fun updateVisibleTexts(texts: Collection<String>) {
+    fun updateVisibleTexts(texts: Collection<String>, captionInputs: Set<String> = emptySet()) {
         if (closed) return
+        visibleCaptionInputs = captionInputs
         val zh = LinkedHashSet<String>()
         val en = LinkedHashSet<String>()
         for (raw in texts) {
@@ -141,7 +140,7 @@ class SmartTranslator(private val onChanged: () -> Unit) {
             // Some short English outputs have an exact safe Russian glossary.
             val ready = EnglishGlossary.translate(englishText) ?: translated[englishText]
             if (ready != null) {
-                translated[chineseRaw] = ready
+                remember(chineseRaw, ready)
                 finished.add(chineseRaw)
             } else wanted.add(englishText)
         }
@@ -163,6 +162,7 @@ class SmartTranslator(private val onChanged: () -> Unit) {
         english.viewport.clear()
         visibleChinese = emptySet()
         visibleEnglish = emptySet()
+        visibleCaptionInputs = emptySet()
         englishFallback.clear()
     }
 
@@ -185,11 +185,18 @@ class SmartTranslator(private val onChanged: () -> Unit) {
         failedAt[source] = SystemClock.uptimeMillis()
     }
 
+    private fun remember(source: String, result: String, caption: Boolean = false) {
+        if (!translated.remember(source, result, caption || source in visibleCaptionInputs)) {
+            markFailed(source)
+        }
+    }
+
     private fun drain(lane: Lane) {
         if (closed || !lane.ready || lane.working) return
         val source = lane.viewport.poll() ?: return
         lane.working = true
         lane.inflight = source
+        val caption = source in visibleCaptionInputs
         lane.client.translate(source)
             .addOnSuccessListener { result ->
                 if (closed) return@addOnSuccessListener
@@ -203,11 +210,11 @@ class SmartTranslator(private val onChanged: () -> Unit) {
                     if (chinese.viewport.isVisible(source)) refreshEnglishQueue()
                     notifyOriginal = chinese.viewport.isVisible(source)
                 } else if (decision == TranslationOutputGuard.Decision.ACCEPT) {
-                    translated[source] = resultText
+                    remember(source, resultText, caption)
                     if (lane === english) {
                         val matches = englishFallback.filterValues { it == source }.keys.toList()
                         for (original in matches) {
-                            translated[original] = resultText
+                            remember(original, resultText)
                             notifyOriginal = notifyOriginal || original in visibleChinese
                             englishFallback.remove(original)
                         }

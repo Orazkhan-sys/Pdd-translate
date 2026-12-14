@@ -10,7 +10,8 @@ internal class SearchOcrSession {
 
     data class Counts(
         val at: String, val rows: Int, val chinese: Int, val matches: Int, val eligible: Int,
-        val unmatched: Int, val drawn: Int = 0, val counters: Int = 0
+        val unmatched: Int, val drawn: Int = 0, val counters: Int = 0,
+        val model: Int = 0, val cached: Int = 0, val waiting: Int = 0
     )
 
     fun invalidate() {
@@ -48,9 +49,10 @@ internal class SearchOcrSession {
         last = counts
     }
 
-    fun displayed(drawn: Int, counters: Int) {
+    fun displayed(drawn: Int, counters: Int, model: Int = 0, cached: Int = 0, waiting: Int = 0) {
         val counts = current ?: return
-        current = counts.copy(drawn = drawn, counters = counters)
+        current = counts.copy(drawn = drawn, counters = counters, model = model,
+            cached = cached, waiting = waiting)
         last = current
     }
 
@@ -58,8 +60,10 @@ internal class SearchOcrSession {
         val s = last ?: return "Завершённых проверок поиска пока нет."
         return "Последний поиск (" + s.at + ")\n" +
             "Областей счётчиков — " + s.rows + ", строк с иероглифами — " + s.chinese +
-            ", совпадений — " + s.matches + ", на светлом фоне — " + s.eligible +
+            ", принято — " + s.matches + ", на светлом фоне — " + s.eligible +
             ", без совпадения — " + s.unmatched + ".\n" +
-            "Показано переводов OCR — " + s.drawn + ", из них счётчиков — " + s.counters + "."
+            "Показано переводов OCR — " + s.drawn + ", из них счётчиков — " + s.counters + ".\n" +
+            "Только словарь — " + (s.drawn - s.model) + ", с ML Kit — " + s.model +
+            " (из кэша — " + s.cached + "). Без готового перевода — " + s.waiting + "."
     }
 }

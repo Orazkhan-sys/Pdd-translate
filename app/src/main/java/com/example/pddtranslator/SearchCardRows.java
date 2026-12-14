@@ -6,7 +6,7 @@ import java.util.List;
 /**
  * Locates short captions on a two-column, light results grid. The small preview
  * has a fixed width to keep pixel work bounded regardless of display density.
- * There is no text inference here. ML Kit must still read a complete known label.
+ * There is no text inference here. ML Kit reads the two strips separately.
  */
 final class SearchCardRows {
     static final int WIDTH = 576;

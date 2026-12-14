@@ -12,8 +12,8 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.util.concurrent.Executors
 
 /** Opt-in search OCR. Pixel work and ML Kit never block Accessibility's tree walker. */
-class SearchBadgeOcr {
-    data class Found(val rect: Rect, val source: String, val style: StyleSampler.Style?)
+internal class SearchBadgeOcr {
+    data class Found(val rect: Rect, val caption: SearchCaption, val style: StyleSampler.Style?)
     data class Result(
         val found: List<Found>,
         val chineseLines: Int,
@@ -78,18 +78,19 @@ class SearchBadgeOcr {
                 bitmap.width, bitmap.height, density) && onLightMetadata(bitmap, r, density)
 
         fun accept(area: Rect, source: String): Boolean {
+            val caption = SearchCaption.read(source, input.bandFor(area)) ?: return false
             matched++
-            val r = input.screenRect(area, SearchBadgeOcrPolicy.isStoreSales(source)) ?: return false
+            val r = input.screenRect(area, caption.sales) ?: return false
             if (!eligible(r)) return false
             lightMatches++
-            if (found.none { it.source == source && Rect.intersects(it.rect, r) }) {
+            if (found.none { it.caption.source == caption.source && Rect.intersects(it.rect, r) }) {
                 // Sample from the same frame. A separate style request never includes OCR boxes.
                 val style = if (useStyles && r.width().toLong() * r.height() <= 180_000L) {
                     val pixels = IntArray(r.width() * r.height())
                     bitmap.getPixels(pixels, 0, r.width(), r.left, r.top, r.width(), r.height())
                     StyleSampler.sample(pixels, r.width(), r.height())
                 } else null
-                found.add(Found(r, source, style))
+                found.add(Found(r, caption, style))
             }
             return true
         }
@@ -99,11 +100,9 @@ class SearchBadgeOcr {
             if (!Glossary.hasCjk(line.text)) continue
             chineseLines++
             val area = line.boundingBox
-            val whole = SearchBadgeOcrPolicy.normalize(line.text)
             // Prefer the full line, especially when ML Kit splits off a decimal
             // point, a trailing 万 or a plus sign into a separate element.
-            if (area != null && SearchBadgeOcrPolicy.translationFor(whole) != null &&
-                accept(area, whole)) continue
+            if (area != null && accept(area, line.text)) continue
 
             val parts = line.elements.filter { it.boundingBox != null }
             var accepted = false

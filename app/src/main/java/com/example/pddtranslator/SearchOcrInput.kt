@@ -16,6 +16,17 @@ internal class SearchOcrInput private constructor(
     private class Tile(val input: Rect, val screen: Rect, val sales: Boolean)
     val counterRows get() = tiles.count { it.sales }
 
+    /** Broader translation is restricted to a single identified metadata strip. */
+    fun bandFor(box: Rect): SearchCaption.Band {
+        val tile = tiles.firstOrNull { it.input.contains(box.centerX(), box.centerY()) }
+            ?: return SearchCaption.Band.UNVERIFIED
+        if (box.top < tile.input.top - 8 || box.bottom > tile.input.bottom + 8 ||
+            box.left < tile.input.left - 8 || box.right > tile.input.right + 8) {
+            return SearchCaption.Band.UNVERIFIED
+        }
+        return if (tile.sales) SearchCaption.Band.SALES else SearchCaption.Band.PROMO
+    }
+
     /** Restore exact screen coordinates, without extrapolating into a neighbouring price. */
     fun screenRect(box: Rect, sales: Boolean? = null): Rect? {
         if (tiles.isEmpty()) return Rect(box)

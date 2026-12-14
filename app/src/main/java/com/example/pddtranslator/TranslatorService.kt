@@ -72,7 +72,9 @@ class TranslatorService : AccessibilityService() {
         val isTextNode: Boolean,
         val clickable: Boolean,
         val growTo: Int,
-        val ocrStyle: StyleSampler.Style? = null
+        val ocrStyle: StyleSampler.Style? = null,
+        val caption: SearchCaption? = null,
+        val fromCache: Boolean = false
     ) {
         val key: String get() = (if (groupId == -2) "ocr:" else "") +
             source + "@" + rect.left + "," + rect.top
@@ -732,13 +734,21 @@ class TranslatorService : AccessibilityService() {
             ocrUnmatchedRects = emptyList()
         }
         ocrSearchPage = search
-        translator?.updateVisibleTexts(result.composed.map { it.source })
+        syncVisibleTexts()
         paintCachedTranslations()
         // OCR should not be starved by optional appearance sampling.
         maybeOcr()
         ensureStyles()
         maybeLog(result.rows)
         ensureWatchdog()
+    }
+
+    /** Both sources share the existing on-device translator and its memory-only LRU. */
+    private fun syncVisibleTexts() {
+        val ordinary = placements.map { it.source }
+        val inputs = linkedSetOf<String>()
+        for (item in ocrPlacements) item.caption?.let { inputs.addAll(it.modelInputs) }
+        translator?.updateVisibleTexts(SearchCaption.visibleTexts(ordinary, inputs), inputs)
     }
 
     /** A ML Kit completion repaints cached text positions, never rescans the UI. */
@@ -780,19 +790,24 @@ class TranslatorService : AccessibilityService() {
         var fallbackRetryMs: Long? = null
         var drawnOcr = 0
         var drawnCounters = 0
+        var modelDrawn = 0
+        var cacheDrawn = 0
+        var waiting = 0
         for (placement in placements + ocrPlacements) {
             if (keyboardBottom > 0 && placement.rect.bottom > keyboardBottom) continue
-            val isOcr = placement.groupId == -2
+            val caption = placement.caption
+            val isOcr = caption != null
             // A pending translation or a diagnostic outline does not cover the source.
             if (isOcr && items.any { it.text != null && Rect.intersects(it.rect, placement.rect) }) continue
-            val translation = if (isOcr) {
-                SearchBadgeOcrPolicy.compactRussian(placement.source)
+            val translation = if (caption != null) {
+                caption.render { translator?.lookup(it) }
             } else if (ocrSearchPage && SearchBadgeClassifier.isWholeBadge(placement.source)) {
                 SearchBadgeOcrPolicy.compactRussian(placement.source)
             } else {
                 translator?.lookup(placement.source) ?: Glossary.translate(placement.source)
             }
             if (translation == null) {
+                if (isOcr) waiting++
                 // A pending/unsupported translation was invisible to the old
                 // red-outline mode. Show it in debug even before ML Kit fails.
                 if (debug) items.add(OverlayView.Item(
@@ -818,9 +833,11 @@ class TranslatorService : AccessibilityService() {
                     continue
                 }
             }
-            if (isOcr) {
+            if (caption != null) {
                 drawnOcr++
-                if (SearchBadgeOcrPolicy.isStoreSales(placement.source)) drawnCounters++
+                if (caption.sales) drawnCounters++
+                if (caption.modelInputs.isNotEmpty()) modelDrawn++
+                if (placement.fromCache) cacheDrawn++
             }
             items.add(OverlayView.Item(
                 placement.rect, translation,
@@ -829,7 +846,7 @@ class TranslatorService : AccessibilityService() {
             ))
         }
 
-        if (ocrSearchPage) searchSession.displayed(drawnOcr, drawnCounters)
+        if (ocrSearchPage) searchSession.displayed(drawnOcr, drawnCounters, modelDrawn, cacheDrawn, waiting)
         var hash = if (debug) 991 else 31
         for (item in items) {
             hash = hash * 31 + item.rect.hashCode()
@@ -1208,14 +1225,19 @@ class TranslatorService : AccessibilityService() {
                                     (item.rect.right * scaleX).toInt(),
                                     (item.rect.bottom * scaleY).toInt()
                                 )
-                                if (rect.isEmpty() || SearchBadgeOcrPolicy.compactRussian(item.source) == null) null
-                                else Placement(rect, item.source, -2, true, false, rect.bottom, item.style)
+                                if (rect.isEmpty()) return@mapNotNull null
+                                val caption = item.caption
+                                val fromCache = caption.modelInputs.isNotEmpty() &&
+                                    caption.render { translator?.lookup(it) } != null
+                                Placement(rect, caption.source, -2, true, false, rect.bottom,
+                                    item.style, caption, fromCache)
                             }
                             searchSession.recognized(token, SearchOcrSession.Counts(
                                 timeFmt.format(Date()), result.counterRows, result.chineseLines,
                                 result.patternMatches, result.brightMatches, ocrUnmatchedRects.size
                             ))
-                            ocrState = "проверка завершена"
+                            ocrState = "распознавание завершено"
+                            syncVisibleTexts()
                             lastFrameHash = 0
                             paintCachedTranslations()
                             // Resume optional style sampling after OCR's temporary screenshot.
