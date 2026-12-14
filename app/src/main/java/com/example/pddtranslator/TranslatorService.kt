@@ -1123,7 +1123,7 @@ class TranslatorService : AccessibilityService() {
                         val width = bitmap.width
                         val height = bitmap.height
                         val engine = ocrEngine ?: SearchBadgeOcr().also { ocrEngine = it }
-                        engine.scan(bitmap, resources.displayMetrics.density) { found ->
+                        engine.scan(bitmap, resources.displayMetrics.density) { result ->
                             ocrInFlight = false
                             if (generation != scanGeneration ||
                                 !isConsentedTargetWindow(expectedWindow) || !ocrSearchPage ||
@@ -1136,7 +1136,7 @@ class TranslatorService : AccessibilityService() {
                             }
                             val scaleX = screen.widthPixels.toFloat() / width
                             val scaleY = screen.heightPixels.toFloat() / height
-                            ocrPlacements = found.mapNotNull { item ->
+                            ocrPlacements = result.found.mapNotNull { item ->
                                 val rect = Rect(
                                     (item.rect.left * scaleX).toInt(),
                                     (item.rect.top * scaleY).toInt(),
@@ -1148,8 +1148,10 @@ class TranslatorService : AccessibilityService() {
                             }
                             // The screenshot is already gone. Keep only tiny texts
                             // and rectangles for the current confirmed viewport.
-                            ocrState = if (ocrPlacements.isEmpty()) "надписи не распознаны"
-                                else "найдены подписи"
+                            ocrState = "на экране: китайских строк " +
+                                result.chineseLines + ", совпадений шаблона " +
+                                result.patternMatches + ", меток на светлом фоне " +
+                                result.brightMatches + ", показано " + ocrPlacements.size
                             lastFrameHash = 0
                             paintCachedTranslations(force = true)
                         }
