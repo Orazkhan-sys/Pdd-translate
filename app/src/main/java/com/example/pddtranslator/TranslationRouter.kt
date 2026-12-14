@@ -22,15 +22,20 @@ object TranslationRouter {
         // Preserve the existing full-Chinese flow, including mixed Chinese/English.
         if (Glossary.hasCjk(s)) return Source.CHINESE
         // Never translate existing Russian labels, personal text and code/URL text.
-        if (cyrillic.containsMatchIn(s) || s.length > 220 ||
+        // Long English reviews (including full-screen comments) are ordinary prose,
+        // not UI identifiers. The previous 220-character cutoff and 32-word limit
+        // silently dropped reviews while their short previews still translated.
+        // Keep an upper bound for unexpectedly huge Accessibility nodes.
+        if (cyrillic.containsMatchIn(s) || s.length > 3000 ||
             urls.containsMatchIn(s) || sizing.matches(s) || units.matches(s) ||
-            codes.matches(s) || brands.containsMatchIn(s)) return Source.NONE
+            codes.matches(s) ||
+            (s.length <= 80 && brands.containsMatchIn(s))) return Source.NONE
 
         // The full-label glossary is deliberately allowed to translate short controls.
         if (EnglishGlossary.translate(s) != null) return Source.ENGLISH
 
         val matches = words.findAll(s).toList()
-        if (matches.size < 2 || matches.size > 32) return Source.NONE
+        if (matches.size < 2 || matches.size > 300) return Source.NONE
         val wordCount = matches.sumOf { it.value.length }
         if (wordCount < 9) return Source.NONE
         val latinLength = s.count { it in 'A'..'Z' || it in 'a'..'z' }
