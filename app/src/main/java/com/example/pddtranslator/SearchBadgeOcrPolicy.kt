@@ -14,6 +14,9 @@ object SearchBadgeOcrPolicy {
     )
 
     fun normalize(raw: String): String = raw.trim()
+        // Promotional discount lines often contain a decorative yuan icon
+        // between the ranking claim and the actual discount.
+        .replace('¥', ' ').replace('￥', ' ')
         .replace(space, "")
         .replace('％', '%').replace('＋', '+')
         .replace('（', '(').replace('）', ')')
