@@ -7,7 +7,12 @@ package com.example.pddtranslator
  */
 object SearchBadgeOcrPolicy {
     private val space = Regex("[\\s\\u00A0\\u200B]+")
-    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\+?人好评|[0-9]+(?:[.,][0-9]+)?万\+?人拼单)$""")
+    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\\+?人好评|[0-9]+(?:[.,][0-9]+)?万\\+?人拼单)$""")
+    private val straightDiscount = Regex("""^(?:鲜)?立减([0-9]{1,5})元$""")
+    private val storeSales = Regex("""^(?:本店已拼|全店总售)([0-9]+(?:[.,][0-9]+)?)(万)?\\+?(?:件)?$""")
+    private val rankNoDiscount = Regex("""^好评(?:率)?超[0-9]{1,3}%同款$""")
+    private val rankDiscount = Regex("""^好评(?:率)?超[0-9]{1,3}%同款(?:鲜)?立减[0-9]{1,5}元$""")
+    private val rankRestore = Regex("""^好评(?:率)?超[0-9]{1,3}%同款即将恢复原价$""")
     private val otherBadges = setOf(
         "未发货可秒退", "正品发票", "先用后付",
         "即将恢复原价", "厂家直销", "极速发货"
@@ -23,9 +28,23 @@ object SearchBadgeOcrPolicy {
 
     fun translationFor(raw: String): String? {
         val s = normalize(raw)
-        if (!SearchBadgeClassifier.isWholeBadge(s) &&
-            !strongBadge.matches(s) && s !in otherBadges) return null
-        return Glossary.translate(s)
+        if (rankNoDiscount.matches(s) || rankDiscount.matches(s) ||
+            rankRestore.matches(s) || SearchBadgeClassifier.isWholeBadge(s) ||
+            strongBadge.matches(s) || storeSales.matches(s) ||
+            straightDiscount.matches(s) || s in otherBadges) {
+            if (storeSales.matches(s)) {
+                val match = storeSales.matchEntire(s) ?: return null
+                val amount = match.groupValues[1]
+                val suffix = if (match.groupValues[2].isNotEmpty()) "万" else ""
+                return if (suffix.isEmpty()) "Купили: " + amount.replace(',', '.') else {
+                    // Reuse the existing 万 = 10,000 formatter through a
+                    // canonical source to retain precise Russian numbers.
+                    Glossary.translate("本店已拼" + amount + "万")
+                }
+            }
+            return Glossary.translate(s)
+        }
+        return null
     }
 
     private val ranking = Regex("""^好评(?:率)?超([0-9]{1,3})%同款(?:(?:鲜)?立减([0-9]+)元|即将恢复原价)?$""")
@@ -56,16 +75,50 @@ object SearchBadgeOcrPolicy {
      */
     fun isSearchPage(labels: Collection<String>): Boolean {
         val compact = labels.map(::normalize)
-        val category = compact.any {
-            it == "商品" || it == "货品" || it == "Товар" ||
-                it == "商品搜索" || it == "搜索商品" || it == "Поиск"
+        // Accessibility sometimes joins the filter text with an arrow,
+        // selected item count or another short sibling label.
+        // Limit matches to small header nodes to avoid product descriptions.
+        val category = compact.any { label ->
+            label.length <= 24 && listOf("商品", "货品", "Товар",
+                "商品搜索", "搜索商品", "Поиск").any { label.startsWith(it) }
         }
-        val sorting = compact.any {
-            it == "综合" || it == "销量" || it == "价格" || it == "筛选" ||
-                it == "品牌" || it == "Актуальность" || it == "Продажи" ||
-                it == "Цена" || it == "Бренд"
+        val sorting = compact.any { label ->
+            label.length <= 32 && listOf("综合", "销量", "价格", "筛选",
+                "品牌", "Актуальность", "Продажи", "Цена", "Бренд",
+                "销量优先", "综合排序").any { label.startsWith(it) }
         }
         return category && sorting
+    }
+
+    /**
+     * ML Kit can split one short promotional caption into independent OCR
+     * elements ("好评超", "87%", "同款", "立减", "15元").
+     * Reassemble up to six neighbours and prefer the longest exact match.
+     * Returned indices refer to the original elements and preserve geometry.
+     */
+    data class Run(val first: Int, val last: Int, val source: String)
+
+    fun findRuns(elements: List<String>): List<Run> {
+        val output = ArrayList<Run>()
+        var cursor = 0
+        while (cursor < elements.size) {
+            var best: Run? = null
+            var combined = ""
+            for (end in cursor until minOf(elements.size, cursor + 7)) {
+                combined += elements[end]
+                if (combined.length > 70) break
+                if (translationFor(combined) != null) {
+                    best = Run(cursor, end, normalize(combined))
+                }
+            }
+            if (best != null) {
+                output.add(best)
+                cursor = best.last + 1
+            } else {
+                cursor++
+            }
+        }
+        return output
     }
 
     /** Avoid the status/search bar and tiny or huge bounding boxes. */
@@ -77,6 +130,6 @@ object SearchBadgeOcrPolicy {
         val h = bottom - top
         return left >= 0 && top > screenH * 0.17f && right <= screenW &&
             bottom <= screenH * 0.95f && w in (18f * d).toInt()..(screenW / 2) &&
-            h in (7f * d).toInt()..(35f * d).toInt()
+            h in (5f * d).toInt()..(42f * d).toInt()
     }
 }
