@@ -507,6 +507,8 @@ class MainActivity : Activity() {
             ?: "Сервис выключен"), 11)
         add(section, description(TranslatorService.instance?.overlayLatencyStatus()
             ?: "Замеры задержки доступны только при включённой службе"), 11)
+        add(section, description(TranslatorService.instance?.searchCoverageStatus()
+            ?: "Счётчики доступного текста появятся после включения службы"), 11)
         add(section, description("События: " + LogStore.eventSummary()), 8)
         add(section, description("Записей в диагностике: " + LogStore.count()))
         panel(parent, section)
