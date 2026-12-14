@@ -111,6 +111,7 @@ class TranslatorService : AccessibilityService() {
     private var ocrSearchPage = false
     private var ocrInFlight = false
     private var lastOcrAt = 0L
+    private var lastOcrGeneration = -1
     private var ocrEngine: SearchBadgeOcr? = null
     private var ocrState = "выключено"
     private var lastFrameHash = 0
@@ -1027,6 +1028,113 @@ class TranslatorService : AccessibilityService() {
         }
         ensureStyles()
         maybeOcr()
+    }
+
+    /**
+     * Optional Chinese OCR runs ONLY on a confirmed Pinduoduo search result.
+     * This separate flow does not require style sampling to be enabled and
+     * never takes screenshots on checkout, keyboard or other app screens.
+     */
+    private fun maybeOcr() {
+        if (!prefs().getBoolean("ocr_badges", false)) {
+            ocrState = "отключено в настройках"
+            return
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            ocrState = "требуется Android 11+"
+            return
+        }
+        if (!ocrSearchPage) {
+            ocrState = "экран не определён как поисковая выдача"
+            return
+        }
+        if (ocrInFlight || shotInFlight || touchActive || translator == null) return
+        if (!frameGuard.hasAcceptedScene()) return
+        val screen = resources.displayMetrics
+        if (inputMethodVisibleBottom() < screen.heightPixels * 0.95f) return
+        if (now() - lastMovementAt < 300L) return
+        if (lastOcrAt > 0L && now() - lastOcrAt < OCR_MIN_GAP_MS) return
+        if (lastOcrGeneration == scanGeneration) return
+
+        val generation = scanGeneration
+        val expectedWindow = targetWindowId
+        if (expectedWindow < 0 || !isConsentedTargetWindow(expectedWindow)) return
+        lastOcrAt = now()
+        lastOcrGeneration = generation
+        ocrInFlight = true
+        ocrState = "распознавание на устройстве"
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        if (generation != scanGeneration ||
+                            !isConsentedTargetWindow(expectedWindow)) {
+                            screenshot.hardwareBuffer.close()
+                            ocrInFlight = false
+                            return
+                        }
+                        val bitmap = try {
+                            val wrapped = Bitmap.wrapHardwareBuffer(
+                                screenshot.hardwareBuffer, screenshot.colorSpace
+                            )
+                            val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                            wrapped?.recycle()
+                            copy
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            screenshot.hardwareBuffer.close()
+                        }
+                        if (bitmap == null) {
+                            ocrInFlight = false
+                            ocrState = "снимок недоступен"
+                            return
+                        }
+                        if (looksBlack(bitmap)) {
+                            bitmap.recycle()
+                            ocrInFlight = false
+                            ocrState = "защищённый экран: распознавание запрещено"
+                            return
+                        }
+                        val width = bitmap.width
+                        val height = bitmap.height
+                        val engine = ocrEngine ?: SearchBadgeOcr().also { ocrEngine = it }
+                        engine.scan(bitmap, resources.displayMetrics.density) { found ->
+                            ocrInFlight = false
+                            if (generation != scanGeneration ||
+                                !isConsentedTargetWindow(expectedWindow) || !ocrSearchPage ||
+                                !prefs().getBoolean("ocr_badges", false) ||
+                                translator == null) return@scan
+                            val scaleX = screen.widthPixels.toFloat() / width
+                            val scaleY = screen.heightPixels.toFloat() / height
+                            ocrPlacements = found.mapNotNull { item ->
+                                val rect = Rect(
+                                    (item.rect.left * scaleX).toInt(),
+                                    (item.rect.top * scaleY).toInt(),
+                                    (item.rect.right * scaleX).toInt(),
+                                    (item.rect.bottom * scaleY).toInt()
+                                )
+                                if (rect.isEmpty || Glossary.translate(item.source) == null) null
+                                else Placement(rect, item.source, -2, true, false, rect.bottom)
+                            }
+                            // The screenshot is already gone. Keep only tiny texts
+                            // and rectangles for the current confirmed viewport.
+                            ocrState = if (ocrPlacements.isEmpty()) "надписи не распознаны"
+                                else "найдены подписи"
+                            lastFrameHash = 0
+                            paintCachedTranslations(force = true)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        ocrInFlight = false
+                        ocrState = "Android отклонил снимок (код $errorCode)"
+                    }
+                })
+        } catch (_: Exception) {
+            ocrInFlight = false
+            ocrState = "снимок недоступен"
+        }
     }
 
     private fun onShotFailed(reason: String, retry: Boolean) {
