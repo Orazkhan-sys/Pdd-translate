@@ -84,7 +84,8 @@ class TranslatorService : AccessibilityService() {
         val occluded: Int,
         val cjkVisibleNodes: Int,
         val searchBadgeNodes: Int,
-        val searchBadgeCandidates: Int
+        val searchBadgeCandidates: Int,
+        val filteredRects: List<Rect>
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -104,6 +105,7 @@ class TranslatorService : AccessibilityService() {
     private var targetWindowId = -1
     private var lastImeVisibleBottom = -1
     private var placements: List<Placement> = emptyList()
+    private var filteredDebugRects: List<Rect> = emptyList()
     private var lastFrameHash = 0
     private var lastFrameCount = -1
     private var lastLogHash = 0
@@ -300,6 +302,7 @@ class TranslatorService : AccessibilityService() {
         expanded.clear()
         handler.removeCallbacks(paintTick)
         placements = emptyList()
+        filteredDebugRects = emptyList()
         styleWaitStartedAt.clear()
         lastFrameCount = -1
         lastFrameHash = 0
@@ -321,6 +324,7 @@ class TranslatorService : AccessibilityService() {
     private fun hideOldFrame() {
         handler.removeCallbacks(paintTick)
         placements = emptyList()
+        filteredDebugRects = emptyList()
         lastFrameCount = -1
         lastFrameHash = 0
         clearOverlay()
@@ -557,6 +561,17 @@ class TranslatorService : AccessibilityService() {
             candidates.add(Pair(row, source))
         }
 
+        // A label may exist in Accessibility yet fail the candidate filter.
+        // Track only its screen rectangle for optional debug painting. We never
+        // store words from the shopping screen in the diagnostics markers.
+        val acceptedRows = candidates.map { it.first }.toHashSet()
+        val filteredDebugRects = rows.asSequence().filter { row ->
+            row !in acceptedRows &&
+                (Glossary.hasCjk(row.text) || Glossary.hasCjk(row.desc)) &&
+                row.vis.width() in (12 * density).toInt()..(400 * density).toInt() &&
+                row.vis.height() in (8 * density).toInt()..(72 * density).toInt()
+        }.map { Rect(it.vis) }.distinctBy { it.flattenToString() }.take(120).toList()
+
         // Deduplicate parent/child labels by matching only candidates with the same text.
         val groups = candidates.groupBy { it.second }
         val nextPlacements = ArrayList<Placement>()
@@ -620,7 +635,8 @@ class TranslatorService : AccessibilityService() {
             }.toSet()
         return ScanResult(
             root.windowId, rows, composed, anchors, state.occluded,
-            cjkVisibleNodes, searchBadgeNodes, searchBadgeCandidates
+            cjkVisibleNodes, searchBadgeNodes, searchBadgeCandidates,
+            filteredDebugRects
         )
     }
 
@@ -652,6 +668,7 @@ class TranslatorService : AccessibilityService() {
             result.searchBadgeNodes + "; метки, допущенные к переводу: " +
             result.searchBadgeCandidates + "; всего фраз: " + result.composed.size
         placements = result.composed
+        filteredDebugRects = result.filteredRects
         translator?.updateVisibleTexts(result.composed.map { it.source })
         ensureStyles()
         paintCachedTranslations()
@@ -668,8 +685,13 @@ class TranslatorService : AccessibilityService() {
     private fun paintCachedTranslations(force: Boolean = false) {
         if ((touchActive && !force) || !frameGuard.hasAcceptedScene()) return
         if (placements.isEmpty()) {
-            // Empty pages must atomically remove old labels too.
-            clearOverlay()
+            // Debug markers can still explain a page with filtered Chinese
+            // nodes even when there are no candidates to translate.
+            val debug = prefs().getBoolean("debug", false)
+            if (debug && filteredDebugRects.isNotEmpty()) {
+                overlay?.debug = true
+                overlay?.show(emptyList(), filteredDebugRects)
+            } else clearOverlay()
             lastFrameCount = 0
             lastFrameHash = 0
             return
@@ -685,6 +707,7 @@ class TranslatorService : AccessibilityService() {
         }
 
         val items = ArrayList<OverlayView.Item>()
+        val debug = prefs().getBoolean("debug", false)
         val allowGrow = prefs().getBoolean("grow", false)
         val styles = stylesActive()
         val currentTime = now()
@@ -696,9 +719,11 @@ class TranslatorService : AccessibilityService() {
             val translation = translator?.lookup(placement.source)
                 ?: Glossary.translate(placement.source)
             if (translation == null) {
-                if (translator?.isFailed(placement.source) == true) {
-                    items.add(OverlayView.Item(placement.rect, null))
-                }
+                // A pending/unsupported translation was invisible to the old
+                // red-outline mode. Show it in debug even before ML Kit fails.
+                if (debug) items.add(OverlayView.Item(
+                    placement.rect, null, key = placement.key
+                ))
                 continue
             }
             val style = if (styles) styleCache[placement.styleKey] else null
@@ -709,6 +734,9 @@ class TranslatorService : AccessibilityService() {
                 val remain = StyleFallbackPolicy.remainingMs(firstSeen, currentTime, STYLE_FALLBACK_MS)
                 if (remain > 0L) {
                     fallbackRetryMs = minOf(fallbackRetryMs ?: Long.MAX_VALUE, remain)
+                    if (debug) items.add(OverlayView.Item(
+                        placement.rect, null, key = placement.key
+                    ))
                     continue
                 }
             }
@@ -719,7 +747,6 @@ class TranslatorService : AccessibilityService() {
             ))
         }
 
-        val debug = prefs().getBoolean("debug", false)
         var hash = if (debug) 991 else 31
         for (item in items) {
             hash = hash * 31 + item.rect.hashCode()
@@ -735,11 +762,12 @@ class TranslatorService : AccessibilityService() {
             handler.removeCallbacks(paintTick)
             handler.postDelayed(paintTick, fallbackRetryMs!!)
         }
+        if (debug) for (rect in filteredDebugRects) hash = hash * 31 + rect.hashCode()
         if (hash == lastFrameHash && items.size == lastFrameCount) return
         lastFrameHash = hash
         lastFrameCount = items.size
         overlay?.debug = debug
-        overlay?.show(items)
+        overlay?.show(items, if (debug) filteredDebugRects else emptyList())
         if (items.any { it.text != null }) overlayLatency.onOverlayPaint(now())
         syncZones()
     }

@@ -512,8 +512,10 @@ class MainActivity : Activity() {
         add(section, description("События: " + LogStore.eventSummary()), 8)
         add(section, description("Записей в диагностике: " + LogStore.count()))
         panel(parent, section)
-        setting(parent, "debug", "Красные рамки диагностики",
-            "Показывать рамки над ещё не переведённым текстом.", false)
+        setting(parent, "debug", "Цветные рамки диагностики",
+            "Красный — перевод ожидается или не выполнен; зелёный — переведён; " +
+                "жёлтый — китайский текст отфильтрован. Без OCR невидимый Android текст " +
+                "не обводится.", false)
         add(parent, action("Скопировать последний отчёт", false) { copyLog(LogStore.last()) }, 10)
         add(parent, action("Скопировать все отчёты", false) { copyLog(LogStore.all()) }, 10)
         add(parent, action("Очистить диагностику", false) {

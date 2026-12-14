@@ -43,6 +43,8 @@ class OverlayView(context: Context) : View(context) {
 
     var debug = false
     private var items: List<Item> = emptyList()
+    // Geometry only. Filtered rectangles never carry the source text.
+    private var filteredRects: List<Rect> = emptyList()
     private val metrics = context.resources.displayMetrics
     private val density = metrics.density
     private val pad = 2f * density
@@ -55,6 +57,16 @@ class OverlayView(context: Context) : View(context) {
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.RED
+        strokeWidth = 2f * density
+    }
+    private val filteredOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.YELLOW
+        strokeWidth = 2f * density
+    }
+    private val translatedOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.GREEN
         strokeWidth = 2f * density
     }
 
@@ -71,7 +83,7 @@ class OverlayView(context: Context) : View(context) {
     private fun reuseKey(i: Item): String =
         i.rect.flattenToString() + "|" + i.text + "|" + i.growTo + "|" + (i.style?.hashCode() ?: 0) + "|" + i.expanded
 
-    fun show(list: List<Item>) {
+    fun show(list: List<Item>, filtered: List<Rect> = emptyList()) {
         // Reuse layouts for labels that did not change (ML Kit results arrive one by one).
         val previous = items.associateBy { reuseKey(it) }
         for (item in list) {
@@ -96,12 +108,14 @@ class OverlayView(context: Context) : View(context) {
             }
         }
         items = list
+        filteredRects = if (debug) filtered.map { Rect(it) } else emptyList()
         invalidate()
     }
 
     fun clear() {
-        if (items.isNotEmpty()) {
+        if (items.isNotEmpty() || filteredRects.isNotEmpty()) {
             items = emptyList()
+            filteredRects = emptyList()
             invalidate()
         }
     }
@@ -223,6 +237,15 @@ class OverlayView(context: Context) : View(context) {
         getLocationOnScreen(loc)
         val dx = loc[0].toFloat()
         val dy = loc[1].toFloat()
+        // Yellow = accessible Chinese text filtered before translation.
+        // Red = accepted but no Russian result yet. Green = translated.
+        // A label absent from the Accessibility tree cannot be outlined.
+        if (debug) for (filtered in filteredRects) {
+            canvas.drawRect(
+                RectF(filtered.left - dx, filtered.top - dy,
+                    filtered.right - dx, filtered.bottom - dy), filteredOutline
+            )
+        }
         // Expanded plates cover their neighbours, so they are drawn last.
         for (pass in 0..1) for (item in items) {
             if ((pass == 1) != item.expanded) continue
@@ -254,6 +277,7 @@ class OverlayView(context: Context) : View(context) {
             canvas.translate(rect.left + pad, rect.top + (rect.height() - layout.height) / 2f)
             layout.draw(canvas)
             canvas.restore()
+            if (debug) canvas.drawRect(rect, translatedOutline)
         }
     }
 }
