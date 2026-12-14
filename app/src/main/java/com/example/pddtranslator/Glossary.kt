@@ -66,7 +66,6 @@ object Glossary {
         "拼多多" to "Pinduoduo",
         // Small search-result captions frequently rendered outside Accessibility.
         "正品发票" to "Оригинал с чеком",
-        "即将恢复原价" to "Скоро прежняя цена",
         "厂家直销" to "Напрямую от производителя",
         "极速发货" to "Быстрая отправка",
         "可绑定" to "можно привязать",
@@ -262,9 +261,18 @@ object Glossary {
                 if (m.groupValues[2].isEmpty()) "" else "+"
         },
         // Search-result popularity, 万 = 10 000. Do not misinterpret as "sold out".
-        Rule(Regex("本店已拼([0-9]+(?:[.,][0-9]+)?)万(\\+)?")) { m ->
+        Rule(Regex("本店已拼([0-9]+(?:[.,][0-9]+)?)万(\\+)?件?")) { m ->
             "Совместных покупок в магазине: " + big(m.groupValues[1].replace(',', '.')) +
                 if (m.groupValues[2].isEmpty()) "" else "+"
+        },
+        Rule(Regex("""本店已拼([0-9]+)(\+)?件?""")) { m ->
+            "Купили: " + m.groupValues[1] + m.groupValues[2]
+        },
+        Rule(Regex("""全店总售([0-9]+(?:[.,][0-9]+)?)万(\+)?件?""")) { m ->
+            "Продано: " + big(m.groupValues[1].replace(',', '.')) + m.groupValues[2] + " шт."
+        },
+        Rule(Regex("""全店总售([0-9]+)(\+)?件?""")) { m ->
+            "Продано: " + m.groupValues[1] + m.groupValues[2] + " шт."
         },
         Rule(Regex("([0-9]+)件装")) { m ->
             "В упаковке " + m.groupValues[1] + " шт."
@@ -293,14 +301,13 @@ object Glossary {
         Rule(Regex("(\\d+)天")) { m -> m.groupValues[1] + " дн." },
         Rule(Regex("一周内(\\d+\\+?)人拼单")) { m -> m.groupValues[1] + " чел. за неделю" },
         Rule(Regex("好评率超(\\d+)%同款")) { m -> m.groupValues[1] + "%+ хороших отзывов" },
-        Rule(Regex("全店总售([\\d.]+)万\\+?件")) { m -> "Продано: " + big(m.groupValues[1]) + "+ шт." },
         Rule(Regex("([\\d.]+K?)人收藏")) { m -> m.groupValues[1] + " в избранном" },
         Rule(Regex("商品评价\\((.+)\\)")) { m -> "Отзывы (" + m.groupValues[1] + ")" },
         Rule(Regex("(\\d+)人正在拼单")) { m -> "Сейчас покупают: " + m.groupValues[1] + " чел." },
         Rule(Regex("已有(\\d+)人拼单")) { m -> "Уже заказали: " + m.groupValues[1] + " чел." },
         Rule(Regex("满(\\d+)减(\\d+)")) { m -> "Скидка " + m.groupValues[2] + "¥ при заказе от " + m.groupValues[1] + "¥" },
         Rule(Regex("(\\d+)元无门槛券")) { m -> "Купон " + m.groupValues[1] + "¥ без порога" },
-        Rule(Regex("立减(\\d+)元")) { m -> "Скидка " + m.groupValues[1] + "¥" },
+        Rule(Regex("(?:鲜)?立减(\\d+)元")) { m -> "Скидка " + m.groupValues[1] + "¥" },
         Rule(Regex("已自动领取最佳优惠-(\\d+)元")) { m -> "Лучшая скидка: −" + m.groupValues[1] + "¥" },
         Rule(Regex("(\\d+)天无理由退货")) { m -> "Возврат " + m.groupValues[1] + " дн." },
         Rule(Regex("(\\d+)小时发货.*")) { m -> "Отправка за " + m.groupValues[1] + " ч" },

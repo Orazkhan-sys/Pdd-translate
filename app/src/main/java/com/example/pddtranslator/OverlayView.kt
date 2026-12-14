@@ -81,7 +81,7 @@ class OverlayView(context: Context) : View(context) {
     }
 
     private fun reuseKey(i: Item): String =
-        i.rect.flattenToString() + "|" + i.text + "|" + i.growTo + "|" + (i.style?.hashCode() ?: 0) + "|" + i.expanded
+        i.key.startsWith("ocr:").toString() + "|" + i.rect.flattenToString() + "|" + i.text + "|" + i.growTo + "|" + (i.style?.hashCode() ?: 0) + "|" + i.expanded
 
     fun show(list: List<Item>, filtered: List<Rect> = emptyList()) {
         // Reuse layouts for labels that did not change (ML Kit results arrive one by one).
@@ -94,7 +94,11 @@ class OverlayView(context: Context) : View(context) {
                 item.drawRect = old.drawRect
                 item.truncated = old.truncated
             } else if (text != null) {
-                val normal = fit(item, text)
+                var normal = fit(item, text)
+                if (normal.truncated && item.key.startsWith("ocr:")) {
+                    val narrow = SearchBadgeOcrPolicy.narrowRussian(text)
+                    if (narrow != text) normal = fit(item, narrow)
+                }
                 if (item.expanded) {
                     val full = fitExpanded(item, text, normal.layout.paint.textSize)
                     item.layout = full.layout
@@ -180,7 +184,8 @@ class OverlayView(context: Context) : View(context) {
     private fun fit(item: Item, text: String): Fitted {
         val rect = item.rect
         val baseH = rect.height()
-        val paragraph = OverlayTypography.isParagraph(text, rect.width(), baseH, density)
+        val paragraph = !item.key.startsWith("ocr:") &&
+            OverlayTypography.isParagraph(text, rect.width(), baseH, density)
         val sampledLook = lookOf(item.style)
         val look = if (paragraph) Look(sampledLook.color, sampledLook.bold, Layout.Alignment.ALIGN_NORMAL)
             else sampledLook

@@ -527,12 +527,14 @@ class MainActivity : Activity() {
         panel(parent, section)
         setting(parent, "debug", "Цветные рамки диагностики",
             "Красный — перевод ожидается или не выполнен; зелёный — переведён; " +
-                "жёлтый — китайский текст отфильтрован. OCR поисковых подписей " +
+                "жёлтый — текст пропущен фильтром или не подошёл под шаблон OCR. " +
+                "OCR поисковых подписей " +
                 "включается отдельно в настройках.", false)
         add(parent, action("Скопировать последний отчёт", false) { copyLog(LogStore.last()) }, 10)
         add(parent, action("Скопировать все отчёты", false) { copyLog(LogStore.all()) }, 10)
         add(parent, action("Очистить диагностику", false) {
             LogStore.clear()
+            TranslatorService.instance?.clearSearchDiagnostics()
             open(Page.DIAGNOSTICS)
         })
     }

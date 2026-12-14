@@ -6,45 +6,34 @@ package com.example.pddtranslator
  * All character recognition runs on-device and is opt-in.
  */
 object SearchBadgeOcrPolicy {
-    private val space = Regex("[\\s\\u00A0\\u200B]+")
-    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\+?人好评|[0-9]+(?:[.,][0-9]+)?万\+?人拼单)$""")
-    private val straightDiscount = Regex("""^(?:鲜)?立减([0-9]{1,5})元$""")
-    private val storeSales = Regex("""^(?:本店已拼|全店总售)([0-9]+(?:[.,][0-9]+)?)(万)?\+?(?:件)?$""")
-    private val rankNoDiscount = Regex("""^好评(?:率)?超[0-9]{1,3}%同款$""")
-    private val rankDiscount = Regex("""^好评(?:率)?超[0-9]{1,3}%同款(?:鲜)?立减[0-9]{1,5}元$""")
-    private val rankRestore = Regex("""^好评(?:率)?超[0-9]{1,3}%同款即将恢复原价$""")
+    private val space = Regex("[\\s\\u00A0\\u200B-\\u200D]+")
+    private val strongBadge = Regex("""^[0-9]+(?:[.,][0-9]+)?万\+?人(?:好评|拼单)$""")
+    private val straightDiscount = Regex("""^(?:鲜?立减|大促直降)([0-9]{1,5})元$""")
+    private val storeSales = Regex("""^(?:本店已拼|全店总售)[0-9]+(?:(?:[.,][0-9]+)?万)?\+?件?$""")
+    private val icon = Regex("""[￥¥↘↓⚡](?=立减|大促直降)""")
+    private val combined = Regex("""^([0-9]+(?:[.,][0-9]+)?万\+?人好评)(?:鲜?立减|大促直降)([0-9]{1,5})元$""")
     private val otherBadges = setOf(
         "未发货可秒退", "正品发票", "先用后付",
         "即将恢复原价", "厂家直销", "极速发货"
     )
 
     fun normalize(raw: String): String = raw.trim()
-        // Promotional discount lines often contain a decorative yuan icon
-        // between the ranking claim and the actual discount.
-        .replace('¥', ' ').replace('￥', ' ')
         .replace(space, "")
-        .replace('％', '%').replace('＋', '+')
+        .replace('％', '%').replace('＋', '+').replace('．', '.')
         .replace('（', '(').replace('）', ')')
+        .replace(icon, "")
+
+    fun isStoreSales(raw: String): Boolean = storeSales.matches(normalize(raw))
 
     fun translationFor(raw: String): String? {
         val s = normalize(raw)
-        if (rankNoDiscount.matches(s) || rankDiscount.matches(s) ||
-            rankRestore.matches(s) || SearchBadgeClassifier.isWholeBadge(s) ||
-            strongBadge.matches(s) || storeSales.matches(s) ||
-            straightDiscount.matches(s) || s in otherBadges) {
-            if (storeSales.matches(s)) {
-                val match = storeSales.matchEntire(s) ?: return null
-                val amount = match.groupValues[1]
-                val suffix = if (match.groupValues[2].isNotEmpty()) "万" else ""
-                return if (suffix.isEmpty()) "Купили: " + amount.replace(',', '.') else {
-                    // Reuse the existing 万 = 10,000 formatter through a
-                    // canonical source to retain precise Russian numbers.
-                    Glossary.translate("本店已拼" + amount + "万" +
-                        if (s.contains('+')) "+" else "")
-                }
-            }
-            return Glossary.translate(s)
+        if (s == "即将恢复原价未发货可秒退") return "Скоро прежняя цена · Возврат до отправки"
+        combined.matchEntire(s)?.let { m ->
+            val reviews = Glossary.translate(m.groupValues[1]) ?: return null
+            return reviews + " · −" + m.groupValues[2] + " ¥"
         }
+        if (ranking.matches(s) || strongBadge.matches(s) || storeSales.matches(s) ||
+            straightDiscount.matches(s) || s in otherBadges) return Glossary.translate(s)
         return null
     }
 
@@ -63,11 +52,22 @@ object SearchBadgeOcrPolicy {
                 else -> prefix
             }
         }
+        if (s.startsWith("全店总售")) return fallback.removeSuffix(" шт.")
         if (s.startsWith("本店已拼")) {
             return fallback.replace("Совместных покупок в магазине:", "Купили:")
         }
         return fallback
     }
+
+    /** A read-only OCR caption cannot be expanded. Keep the discount and count visible. */
+    fun narrowRussian(text: String): String = text
+        .replace("Скоро прежняя цена", "Скоро дороже")
+        .replace("Цена скоро вырастет", "Скоро дороже")
+        .replace("% аналогов", "%")
+        .replace("Хороших отзывов: ", "Хвалят ")
+        .replace("Возврат до отправки", "Возврат до отгр.")
+        .replace("Скидка ", "−")
+        .replace("Распродажа ", "")
 
     /**
      * Only a search page with a visible search category/filter cue is eligible.
@@ -104,7 +104,7 @@ object SearchBadgeOcrPolicy {
     /**
      * ML Kit can split one short promotional caption into independent OCR
      * elements ("好评超", "87%", "同款", "立减", "15元").
-     * Reassemble up to six neighbours and prefer the longest exact match.
+     * A character can be its own element. Do not stop at the first digit.
      * Returned indices refer to the original elements and preserve geometry.
      */
     data class Run(val first: Int, val last: Int, val source: String)
@@ -115,10 +115,12 @@ object SearchBadgeOcrPolicy {
         while (cursor < elements.size) {
             var best: Run? = null
             var combined = ""
-            for (end in cursor until minOf(elements.size, cursor + 7)) {
+            for (end in cursor until minOf(elements.size, cursor + 24)) {
                 combined += elements[end]
                 if (combined.length > 70) break
-                if (translationFor(combined) != null) {
+                val next = elements.getOrNull(end + 1)?.trim()?.firstOrNull()
+                val partialNumber = next != null && (next.isDigit() || next in ".,．万＋+")
+                if (translationFor(combined) != null && !(partialNumber && isStoreSales(combined))) {
                     best = Run(cursor, end, normalize(combined))
                 }
             }

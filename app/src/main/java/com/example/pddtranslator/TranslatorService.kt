@@ -48,7 +48,7 @@ class TranslatorService : AccessibilityService() {
         private const val STYLE_FALLBACK_MS = 800L
         private const val SHOT_TIMEOUT_MS = 2500L
         private const val SHOT_PAUSE_MS = 15000L
-        private const val OCR_MIN_GAP_MS = 2500L
+        private const val OCR_MIN_GAP_MS = 1250L
 
         @Volatile var instance: TranslatorService? = null
     }
@@ -71,7 +71,8 @@ class TranslatorService : AccessibilityService() {
         val groupId: Int,
         val isTextNode: Boolean,
         val clickable: Boolean,
-        val growTo: Int
+        val growTo: Int,
+        val ocrStyle: StyleSampler.Style? = null
     ) {
         val key: String get() = (if (groupId == -2) "ocr:" else "") +
             source + "@" + rect.left + "," + rect.top
@@ -113,7 +114,7 @@ class TranslatorService : AccessibilityService() {
     private var ocrSearchPage = false
     private var ocrInFlight = false
     private var lastOcrAt = 0L
-    private var lastOcrGeneration = -1
+    private val searchSession = SearchOcrSession()
     private var lastOcrSceneFingerprint = 0
     private val ocrTick = Runnable { maybeOcr() }
     private var ocrEngine: SearchBadgeOcr? = null
@@ -232,6 +233,7 @@ class TranslatorService : AccessibilityService() {
         ocrInFlight = false
         ocrEngine?.close()
         ocrEngine = null
+        searchSession.clear()
         zones?.destroy()
         zones = null
         removeOverlay()
@@ -260,8 +262,11 @@ class TranslatorService : AccessibilityService() {
     fun translationStatus(): String = translator?.state() ?: "Сервис выключен"
     fun overlayLatencyStatus(): String = overlayLatency.summary()
     fun searchCoverageStatus(): String = lastCoverageSummary
-    fun searchOcrStatus(): String = "OCR поисковой выдачи: " + ocrState +
-        "; распознано торговых подписей: " + ocrPlacements.size
+    fun searchOcrStatus(): String = "OCR поисковой выдачи — " + ocrState +
+        "\n\n" + searchSession.summary()
+
+    fun clearSearchDiagnostics() = searchSession.clear()
+
     fun retryTranslationModel() { translator?.retry() }
 
     private fun isTargetActive(): Boolean =
@@ -325,6 +330,7 @@ class TranslatorService : AccessibilityService() {
         ocrPlacements = emptyList()
         ocrUnmatchedRects = emptyList()
         ocrSearchPage = false
+        searchSession.invalidate()
         styleWaitStartedAt.clear()
         lastFrameCount = -1
         lastFrameHash = 0
@@ -350,6 +356,7 @@ class TranslatorService : AccessibilityService() {
         ocrPlacements = emptyList()
         ocrUnmatchedRects = emptyList()
         ocrSearchPage = false
+        searchSession.invalidate()
         lastFrameCount = -1
         lastFrameHash = 0
         clearOverlay()
@@ -389,11 +396,20 @@ class TranslatorService : AccessibilityService() {
             LogStore.countEvent("touchEnd")
             if (touchActive) {
                 touchActive = false
-                if (now() - lastScrollEventAt < 900L) scheduleScan(SCROLL_SETTLE_MS, true)
+                if (now() - lastScrollEventAt < 900L || ocrSearchPage) {
+                    scheduleScan(SCROLL_SETTLE_MS, true)
+                }
             }
             return
         }
 
+        if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START &&
+            pkg.isNullOrBlank() && ocrSearchPage && isTargetActive()) {
+            touchActive = true
+            touchStartedAt = now()
+            scheduleScan(180L, true)
+            return
+        }
         if (!isTarget) {
             if (pkg == packageName && now() < ignoreOwnEventsUntil) return
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -694,25 +710,28 @@ class TranslatorService : AccessibilityService() {
             result.searchBadgeCandidates + "; всего фраз: " + result.composed.size
         placements = result.composed
         filteredDebugRects = result.filteredRects
-        // A content update can change the product grid without changing windowId.
-        // Never reuse OCR rectangles from a different confirmed scene.
-        val fingerprint = result.anchors.hashCode()
-        if (fingerprint != lastOcrSceneFingerprint) {
-            lastOcrSceneFingerprint = fingerprint
-            lastOcrGeneration = -1
-            ocrPlacements = emptyList()
-            ocrUnmatchedRects = emptyList()
-        }
-        // Only the search category + sorting controls qualify this screen for
-        // screenshot OCR. Checkout, chats and individual product pages are excluded.
         val header = result.rows.filter {
             it.vis.top < resources.displayMetrics.heightPixels / 3
         }.flatMap { listOf(it.text, it.desc) }
-        ocrSearchPage = SearchBadgeOcrPolicy.isSearchPage(header)
-        if (!ocrSearchPage || !prefs().getBoolean("ocr_badges", false)) {
+        val search = SearchBadgeOcrPolicy.isSearchPage(header)
+        // The Activity may stay the same when the sort order or query changes.
+        // Also use descriptions and positions of rows inside the results grid.
+        var fingerprint = result.anchors.hashCode()
+        if (search) for (row in result.rows) {
+            if (row.vis.top < resources.displayMetrics.heightPixels / 6) continue
+            fingerprint = 31 * fingerprint + row.vis.top / 8
+            fingerprint = 31 * fingerprint + row.vis.left / 8
+            fingerprint = 31 * fingerprint + row.desc.hashCode()
+        }
+        if (fingerprint != lastOcrSceneFingerprint || ocrSearchPage != search ||
+            !prefs().getBoolean("ocr_badges", false)) {
+            lastOcrSceneFingerprint = fingerprint
+            searchSession.invalidate()
+            handler.removeCallbacks(ocrTick)
             ocrPlacements = emptyList()
             ocrUnmatchedRects = emptyList()
         }
+        ocrSearchPage = search
         translator?.updateVisibleTexts(result.composed.map { it.source })
         paintCachedTranslations()
         // OCR should not be starved by optional appearance sampling.
@@ -759,18 +778,20 @@ class TranslatorService : AccessibilityService() {
         val styles = stylesActive()
         val currentTime = now()
         var fallbackRetryMs: Long? = null
-        // On-device OCR fills only those short commerce captions that Android
-        // Accessibility did not expose. Never duplicate a live text overlay.
-        val livePlacements = placements + ocrPlacements.filter { extra ->
-            placements.none { ordinary -> Rect.intersects(ordinary.rect, extra.rect) }
-        }
-        for (placement in livePlacements) {
-            // The IME is a separate window above the Pinduoduo application.
-            // Do not draw even partially clipped old labels over its keys.
+        var drawnOcr = 0
+        var drawnCounters = 0
+        for (placement in placements + ocrPlacements) {
             if (keyboardBottom > 0 && placement.rect.bottom > keyboardBottom) continue
-            val translation = if (placement.groupId == -2)
+            val isOcr = placement.groupId == -2
+            // A pending translation or a diagnostic outline does not cover the source.
+            if (isOcr && items.any { it.text != null && Rect.intersects(it.rect, placement.rect) }) continue
+            val translation = if (isOcr) {
                 SearchBadgeOcrPolicy.compactRussian(placement.source)
-                else translator?.lookup(placement.source) ?: Glossary.translate(placement.source)
+            } else if (ocrSearchPage && SearchBadgeClassifier.isWholeBadge(placement.source)) {
+                SearchBadgeOcrPolicy.compactRussian(placement.source)
+            } else {
+                translator?.lookup(placement.source) ?: Glossary.translate(placement.source)
+            }
             if (translation == null) {
                 // A pending/unsupported translation was invisible to the old
                 // red-outline mode. Show it in debug even before ML Kit fails.
@@ -779,10 +800,14 @@ class TranslatorService : AccessibilityService() {
                 ))
                 continue
             }
-            val style = if (styles) styleCache[placement.styleKey] else null
+            val style = when {
+                !styles -> null
+                isOcr -> placement.ocrStyle
+                else -> styleCache[placement.styleKey]
+            }
             // Wait briefly for sampled colours, but never keep an otherwise ready
             // translation invisible indefinitely (e.g. on dense search-result pages).
-            if (styles && style == null && placement.styleKey !in noStyle) {
+            if (!isOcr && styles && style == null && placement.styleKey !in noStyle) {
                 val firstSeen = styleWaitStartedAt.getOrPut(placement.styleKey) { currentTime }
                 val remain = StyleFallbackPolicy.remainingMs(firstSeen, currentTime, STYLE_FALLBACK_MS)
                 if (remain > 0L) {
@@ -793,6 +818,10 @@ class TranslatorService : AccessibilityService() {
                     continue
                 }
             }
+            if (isOcr) {
+                drawnOcr++
+                if (SearchBadgeOcrPolicy.isStoreSales(placement.source)) drawnCounters++
+            }
             items.add(OverlayView.Item(
                 placement.rect, translation,
                 if (allowGrow) placement.growTo else placement.rect.bottom,
@@ -800,6 +829,7 @@ class TranslatorService : AccessibilityService() {
             ))
         }
 
+        if (ocrSearchPage) searchSession.displayed(drawnOcr, drawnCounters)
         var hash = if (debug) 991 else 31
         for (item in items) {
             hash = hash * 31 + item.rect.hashCode()
@@ -914,6 +944,10 @@ class TranslatorService : AccessibilityService() {
         if (!stylesActive() || shotInFlight || ocrInFlight) return
         val need = placements.filter { it.styleKey !in noStyle && styleCache[it.styleKey] == null }
         if (need.isEmpty()) return
+        // Reserve the next capture slot for the badges immediately after scrolling.
+        if (ocrSearchPage && searchSession.ready() && prefs().getBoolean("ocr_badges", false) &&
+            lastImeVisibleBottom == resources.displayMetrics.heightPixels &&
+            !touchActive && lastOcrAt + OCR_MIN_GAP_MS - now() < SHOT_MIN_GAP_MS) return
         val wait = lastShotAt + SHOT_MIN_GAP_MS - now()
         if (wait > 0) {
             handler.removeCallbacks(styleTick)
@@ -1073,45 +1107,54 @@ class TranslatorService : AccessibilityService() {
             ocrState = "экран не определён как поисковая выдача"
             return
         }
-        if (ocrInFlight || touchActive || translator == null) return
-        if (shotInFlight) {
-            ocrState = "ожидание снимка после подбора оформления"
-            handler.removeCallbacks(ocrTick)
-            handler.postDelayed(ocrTick, SHOT_MIN_GAP_MS)
-            return
-        }
+        if (ocrInFlight || touchActive || translator == null || !searchSession.ready()) return
         if (!frameGuard.hasAcceptedScene()) return
         val screen = resources.displayMetrics
-        if (inputMethodVisibleBottom() < screen.heightPixels * 0.95f) return
-        val settle = 300L - (now() - lastMovementAt)
-        if (settle > 0L) {
-            handler.removeCallbacks(ocrTick)
-            handler.postDelayed(ocrTick, settle)
+        if (inputMethodVisibleBottom() < screen.heightPixels) {
+            ocrState = "пауза при открытой клавиатуре"
             return
         }
-        val cooldown = lastOcrAt + OCR_MIN_GAP_MS - now()
-        if (lastOcrAt > 0L && cooldown > 0L) {
-            handler.removeCallbacks(ocrTick)
-            handler.postDelayed(ocrTick, cooldown)
+        val timestamp = now()
+        // Android throttles both kinds of capture together. Let the newest
+        // settled viewport run once, without taking another screenshot on every scan.
+        val delay = maxOf(
+            lastMovementAt + 260L - timestamp,
+            lastShotAt + SHOT_MIN_GAP_MS - timestamp,
+            lastOcrAt + OCR_MIN_GAP_MS - timestamp,
+            if (shotInFlight) SHOT_MIN_GAP_MS else 0L
+        )
+        handler.removeCallbacks(ocrTick)
+        if (delay > 0L) {
+            ocrState = "ожидание остановки списка или разрешённого интервала снимков"
+            handler.postDelayed(ocrTick, delay)
             return
         }
-        if (lastOcrGeneration == scanGeneration) return
-
         val generation = scanGeneration
         val expectedWindow = targetWindowId
         if (expectedWindow < 0 || !isConsentedTargetWindow(expectedWindow)) return
-        lastOcrAt = now()
-        lastOcrGeneration = generation
+        val token = searchSession.begin()
+        fun isCurrent(): Boolean = generation == scanGeneration &&
+            searchSession.accepts(token) && ocrSearchPage && !touchActive &&
+            translator != null && prefs().getBoolean("ocr_badges", false) &&
+            isConsentedTargetWindow(expectedWindow) &&
+            inputMethodVisibleBottom() == screen.heightPixels
+
+        fun discard() {
+            ocrInFlight = false
+            if (searchSession.accepts(token)) searchSession.invalidate()
+            if (translator != null && ocrSearchPage) scheduleScan(SCROLL_SETTLE_MS)
+        }
+        lastShotAt = timestamp
+        lastOcrAt = timestamp
         ocrInFlight = true
         ocrState = "распознавание на устройстве"
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                        if (generation != scanGeneration ||
-                            !isConsentedTargetWindow(expectedWindow)) {
+                        if (!isCurrent()) {
                             screenshot.hardwareBuffer.close()
-                            ocrInFlight = false
+                            discard()
                             return
                         }
                         val bitmap = try {
@@ -1129,6 +1172,7 @@ class TranslatorService : AccessibilityService() {
                         if (bitmap == null) {
                             ocrInFlight = false
                             ocrState = "снимок недоступен"
+                            ensureStyles()
                             return
                         }
                         if (looksBlack(bitmap)) {
@@ -1140,15 +1184,15 @@ class TranslatorService : AccessibilityService() {
                         val width = bitmap.width
                         val height = bitmap.height
                         val engine = ocrEngine ?: SearchBadgeOcr().also { ocrEngine = it }
-                        engine.scan(bitmap, resources.displayMetrics.density) { result ->
+                        engine.scan(bitmap, resources.displayMetrics.density, stylesActive()) { result ->
                             ocrInFlight = false
-                            if (generation != scanGeneration ||
-                                !isConsentedTargetWindow(expectedWindow) || !ocrSearchPage ||
-                                !prefs().getBoolean("ocr_badges", false) ||
-                                translator == null) {
-                                if (ocrSearchPage && translator != null) {
-                                    handler.postDelayed(ocrTick, 350L)
-                                }
+                            if (!isCurrent()) {
+                                discard()
+                                return@scan
+                            }
+                            if (result == null) {
+                                ocrState = "ошибка распознавания текста"
+                                ensureStyles()
                                 return@scan
                             }
                             val scaleX = screen.widthPixels.toFloat() / width
@@ -1165,17 +1209,15 @@ class TranslatorService : AccessibilityService() {
                                     (item.rect.bottom * scaleY).toInt()
                                 )
                                 if (rect.isEmpty() || SearchBadgeOcrPolicy.compactRussian(item.source) == null) null
-                                else Placement(rect, item.source, -2, true, false, rect.bottom)
+                                else Placement(rect, item.source, -2, true, false, rect.bottom, item.style)
                             }
-                            // The screenshot is already gone. Keep only tiny texts
-                            // and rectangles for the current confirmed viewport.
-                            ocrState = "на экране: китайских строк " +
-                                result.chineseLines + ", совпадений шаблона " +
-                                result.patternMatches + ", меток на светлом фоне " +
-                                result.brightMatches + ", показано " + ocrPlacements.size +
-                                "; OCR без перевода: " + ocrUnmatchedRects.size
+                            searchSession.recognized(token, SearchOcrSession.Counts(
+                                timeFmt.format(Date()), result.counterRows, result.chineseLines,
+                                result.patternMatches, result.brightMatches, ocrUnmatchedRects.size
+                            ))
+                            ocrState = "проверка завершена"
                             lastFrameHash = 0
-                            paintCachedTranslations(force = true)
+                            paintCachedTranslations()
                             // Resume optional style sampling after OCR's temporary screenshot.
                             ensureStyles()
                         }
@@ -1183,6 +1225,16 @@ class TranslatorService : AccessibilityService() {
 
                     override fun onFailure(errorCode: Int) {
                         ocrInFlight = false
+                        if (!isCurrent()) {
+                            discard()
+                            return
+                        }
+                        if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT &&
+                            searchSession.retryIntervalError(token)) {
+                            ocrState = "повтор после ограничения частоты снимков"
+                            maybeOcr()
+                            return
+                        }
                         ocrState = "Android отклонил снимок (код $errorCode)"
                         ensureStyles()
                     }
@@ -1190,6 +1242,7 @@ class TranslatorService : AccessibilityService() {
         } catch (_: Exception) {
             ocrInFlight = false
             ocrState = "снимок недоступен"
+            ensureStyles()
         }
     }
 
