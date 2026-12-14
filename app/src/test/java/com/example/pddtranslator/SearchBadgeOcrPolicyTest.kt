@@ -27,6 +27,8 @@ class SearchBadgeOcrPolicyTest {
             SearchBadgeOcrPolicy.compactRussian("好评超99%同款"))
         assertEquals("Лучше 91% аналогов · −1 ¥",
             SearchBadgeOcrPolicy.compactRussian("好评超91%同款 立减1元"))
+        assertEquals("Лучше 91% аналогов · −1 ¥",
+            SearchBadgeOcrPolicy.compactRussian("好评超91%同款 ¥ 立减1元"))
         assertEquals("Лучше 99% аналогов · Цена скоро вырастет",
             SearchBadgeOcrPolicy.compactRussian("好评超99%同款 即将恢复原价"))
         assertEquals("Хороших отзывов: 30 тыс.+",
