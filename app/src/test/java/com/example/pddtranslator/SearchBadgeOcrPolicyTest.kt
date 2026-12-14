@@ -48,8 +48,7 @@ class SearchBadgeOcrPolicyTest {
         )
         assertEquals(
             listOf(
-                SearchBadgeOcrPolicy.Run(1, 2, "好评超96%同款"),
-                SearchBadgeOcrPolicy.Run(3, 4, "立减8元")
+                SearchBadgeOcrPolicy.Run(1, 4, "好评超96%同款立减8元")
             ),
             SearchBadgeOcrPolicy.findRuns(
                 listOf("广告", "好评超", "96%同款", "立减", "8元")
