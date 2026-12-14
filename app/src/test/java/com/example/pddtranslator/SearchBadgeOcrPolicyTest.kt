@@ -35,7 +35,7 @@ class SearchBadgeOcrPolicyTest {
             SearchBadgeOcrPolicy.compactRussian("3万+人好评"))
         assertEquals("Купили: 677 тыс.+",
             SearchBadgeOcrPolicy.compactRussian("本店已拼67.7万+"))
-        assertEquals("До отправки — быстрый возврат",
+        assertEquals("Возврат до отправки",
             SearchBadgeOcrPolicy.compactRussian("未发货可秒退"))
     }
 
