@@ -77,6 +77,6 @@ object SearchBadgeOcrPolicy {
         val h = bottom - top
         return left >= 0 && top > screenH * 0.17f && right <= screenW &&
             bottom <= screenH * 0.95f && w in (18f * d).toInt()..(screenW / 2) &&
-            h in (7f * d).toInt()..(35f * d)
+            h in (7f * d).toInt()..(35f * d).toInt()
     }
 }
