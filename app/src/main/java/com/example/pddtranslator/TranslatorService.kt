@@ -44,6 +44,8 @@ class TranslatorService : AccessibilityService() {
         private const val WATCHDOG_MS = 6000L
         private const val LOG_MIN_GAP_MS = 1500L
         private const val SHOT_MIN_GAP_MS = 600L
+        // Translation must never disappear indefinitely while style sampling waits.
+        private const val STYLE_FALLBACK_MS = 800L
         private const val SHOT_TIMEOUT_MS = 2500L
         private const val SHOT_PAUSE_MS = 15000L
 
@@ -117,6 +119,7 @@ class TranslatorService : AccessibilityService() {
     // The look of the original text (colours, size, weight) is read from the screen, locally.
     private val styleCache = LinkedHashMap<String, StyleSampler.Style>()
     private val noStyle = HashSet<String>()
+    private val styleWaitStartedAt = HashMap<String, Long>()
     private var shotInFlight = false
     private var lastShotAt = 0L
     private var shotFailures = 0
@@ -291,6 +294,7 @@ class TranslatorService : AccessibilityService() {
         expanded.clear()
         handler.removeCallbacks(paintTick)
         placements = emptyList()
+        styleWaitStartedAt.clear()
         lastFrameCount = -1
         lastFrameHash = 0
         clearOverlay()
@@ -479,7 +483,6 @@ class TranslatorService : AccessibilityService() {
         targetWindowId = root.windowId
 
         val executor = worker ?: return
-        val generation = scanGeneration
         val density = resources.displayMetrics.density
         val topInset = statusBarHeight()
         val useOcclusion = prefs().getBoolean("occlusion", true)
@@ -490,6 +493,9 @@ class TranslatorService : AccessibilityService() {
             lastImeVisibleBottom = keyboardBottom
             invalidateViewport()
         }
+        // Take the snapshot AFTER possible IME invalidation. Otherwise this scan is
+        // rejected as stale and the results page may stay untranslated until watchdog.
+        val generation = scanGeneration
         scanRunning = true
         try {
             executor.execute {
@@ -659,6 +665,8 @@ class TranslatorService : AccessibilityService() {
         val items = ArrayList<OverlayView.Item>()
         val allowGrow = prefs().getBoolean("grow", false)
         val styles = stylesActive()
+        val currentTime = now()
+        var fallbackRetryMs: Long? = null
         for (placement in placements) {
             // The IME is a separate window above the Pinduoduo application.
             // Do not draw even partially clipped old labels over its keys.
@@ -672,8 +680,16 @@ class TranslatorService : AccessibilityService() {
                 continue
             }
             val style = if (styles) styleCache[placement.styleKey] else null
-            // Wait for the colours: a plate must not flash in the wrong look first.
-            if (styles && style == null && placement.styleKey !in noStyle) continue
+            // Wait briefly for sampled colours, but never keep an otherwise ready
+            // translation invisible indefinitely (e.g. on dense search-result pages).
+            if (styles && style == null && placement.styleKey !in noStyle) {
+                val firstSeen = styleWaitStartedAt.getOrPut(placement.styleKey) { currentTime }
+                val remain = StyleFallbackPolicy.remainingMs(firstSeen, currentTime, STYLE_FALLBACK_MS)
+                if (remain > 0L) {
+                    fallbackRetryMs = minOf(fallbackRetryMs ?: Long.MAX_VALUE, remain)
+                    continue
+                }
+            }
             items.add(OverlayView.Item(
                 placement.rect, translation,
                 if (allowGrow) placement.growTo else placement.rect.bottom,
@@ -690,6 +706,12 @@ class TranslatorService : AccessibilityService() {
             hash = hash * 31 + item.key.hashCode()
             hash = hash * 31 + (item.style?.hashCode() ?: 0)
             hash = hash * 31 + (if (item.expanded) 1 else 0)
+        }
+        // A style capture can fail or be throttled by Android. Trigger a repaint
+        // at the fallback deadline even without new Accessibility/ML Kit events.
+        if (fallbackRetryMs != null) {
+            handler.removeCallbacks(paintTick)
+            handler.postDelayed(paintTick, fallbackRetryMs!!)
         }
         if (hash == lastFrameHash && items.size == lastFrameCount) return
         lastFrameHash = hash
