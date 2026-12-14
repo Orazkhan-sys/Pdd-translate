@@ -76,7 +76,16 @@ object AccessibilityTextFilter {
         val descriptionOnly = actualText.isEmpty()
         val source = if (!descriptionOnly) actualText
             else if (childCount == 0) description.trim()
-            else return null
+            else {
+                // Pinduoduo sometimes exposes a short search badge only as
+                // the contentDescription of a small ViewGroup. Accept only
+                // standalone commerce phrases in a badge-sized rectangle.
+                // Never use a parent card's large ALT description as an overlay.
+                val d = description.trim()
+                val dp = density.coerceAtLeast(0.5f)
+                val badgeSize = width / dp in 35f..350f && height / dp in 8f..72f
+                if (badgeSize && SearchBadgeClassifier.isWholeBadge(d)) d else return null
+            }
 
         if (source.isEmpty() || !TranslationRouter.isTranslatable(source)) return null
         // Short strings that mix Cyrillic with ideographs are user names ("Анна 安娜").
