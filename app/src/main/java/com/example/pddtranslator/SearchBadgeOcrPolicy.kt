@@ -7,7 +7,7 @@ package com.example.pddtranslator
  */
 object SearchBadgeOcrPolicy {
     private val space = Regex("[\\s\\u00A0\\u200B]+")
-    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\\+?人好评|[0-9]+(?:[.,][0-9]+)?万\\+?人拼单)$""")
+    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\+?人好评|[0-9]+(?:[.,][0-9]+)?万\+?人拼单)$""")
     private val otherBadges = setOf(
         "未发货可秒退", "正品发票", "先用后付",
         "即将恢复原价", "厂家直销", "极速发货"
