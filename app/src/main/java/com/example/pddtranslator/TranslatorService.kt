@@ -48,6 +48,7 @@ class TranslatorService : AccessibilityService() {
         private const val STYLE_FALLBACK_MS = 800L
         private const val SHOT_TIMEOUT_MS = 2500L
         private const val SHOT_PAUSE_MS = 15000L
+        private const val OCR_MIN_GAP_MS = 2500L
 
         @Volatile var instance: TranslatorService? = null
     }
@@ -106,6 +107,12 @@ class TranslatorService : AccessibilityService() {
     private var lastImeVisibleBottom = -1
     private var placements: List<Placement> = emptyList()
     private var filteredDebugRects: List<Rect> = emptyList()
+    private var ocrPlacements: List<Placement> = emptyList()
+    private var ocrSearchPage = false
+    private var ocrInFlight = false
+    private var lastOcrAt = 0L
+    private var ocrEngine: SearchBadgeOcr? = null
+    private var ocrState = "выключено"
     private var lastFrameHash = 0
     private var lastFrameCount = -1
     private var lastLogHash = 0
@@ -216,6 +223,9 @@ class TranslatorService : AccessibilityService() {
         handler.removeCallbacks(styleTick)
         handler.removeCallbacks(shotTimeout)
         shotInFlight = false
+        ocrInFlight = false
+        ocrEngine?.close()
+        ocrEngine = null
         zones?.destroy()
         zones = null
         removeOverlay()
@@ -244,6 +254,8 @@ class TranslatorService : AccessibilityService() {
     fun translationStatus(): String = translator?.state() ?: "Сервис выключен"
     fun overlayLatencyStatus(): String = overlayLatency.summary()
     fun searchCoverageStatus(): String = lastCoverageSummary
+    fun searchOcrStatus(): String = "OCR поисковой выдачи: " + ocrState +
+        "; распознано торговых подписей: " + ocrPlacements.size
     fun retryTranslationModel() { translator?.retry() }
 
     private fun isTargetActive(): Boolean =
@@ -303,6 +315,8 @@ class TranslatorService : AccessibilityService() {
         handler.removeCallbacks(paintTick)
         placements = emptyList()
         filteredDebugRects = emptyList()
+        ocrPlacements = emptyList()
+        ocrSearchPage = false
         styleWaitStartedAt.clear()
         lastFrameCount = -1
         lastFrameHash = 0
@@ -325,6 +339,8 @@ class TranslatorService : AccessibilityService() {
         handler.removeCallbacks(paintTick)
         placements = emptyList()
         filteredDebugRects = emptyList()
+        ocrPlacements = emptyList()
+        ocrSearchPage = false
         lastFrameCount = -1
         lastFrameHash = 0
         clearOverlay()
@@ -669,9 +685,17 @@ class TranslatorService : AccessibilityService() {
             result.searchBadgeCandidates + "; всего фраз: " + result.composed.size
         placements = result.composed
         filteredDebugRects = result.filteredRects
+        // Only the search category + sorting controls qualify this screen for
+        // screenshot OCR. Checkout, chats and individual product pages are excluded.
+        val header = result.rows.filter {
+            it.vis.top < resources.displayMetrics.heightPixels / 3
+        }.flatMap { listOf(it.text, it.desc) }
+        ocrSearchPage = SearchBadgeOcrPolicy.isSearchPage(header)
+        if (!ocrSearchPage || !prefs().getBoolean("ocr_badges", false)) ocrPlacements = emptyList()
         translator?.updateVisibleTexts(result.composed.map { it.source })
         ensureStyles()
         paintCachedTranslations()
+        maybeOcr()
         maybeLog(result.rows)
         ensureWatchdog()
     }
@@ -684,7 +708,7 @@ class TranslatorService : AccessibilityService() {
 
     private fun paintCachedTranslations(force: Boolean = false) {
         if ((touchActive && !force) || !frameGuard.hasAcceptedScene()) return
-        if (placements.isEmpty()) {
+        if (placements.isEmpty() && ocrPlacements.isEmpty()) {
             // Debug markers can still explain a page with filtered Chinese
             // nodes even when there are no candidates to translate.
             val debug = prefs().getBoolean("debug", false)
@@ -712,7 +736,12 @@ class TranslatorService : AccessibilityService() {
         val styles = stylesActive()
         val currentTime = now()
         var fallbackRetryMs: Long? = null
-        for (placement in placements) {
+        // On-device OCR fills only those short commerce captions that Android
+        // Accessibility did not expose. Never duplicate a live text overlay.
+        val livePlacements = placements + ocrPlacements.filter { extra ->
+            placements.none { ordinary -> Rect.intersects(ordinary.rect, extra.rect) }
+        }
+        for (placement in livePlacements) {
             // The IME is a separate window above the Pinduoduo application.
             // Do not draw even partially clipped old labels over its keys.
             if (keyboardBottom > 0 && placement.rect.bottom > keyboardBottom) continue
@@ -856,7 +885,7 @@ class TranslatorService : AccessibilityService() {
     }
 
     private fun ensureStyles() {
-        if (!stylesActive() || shotInFlight) return
+        if (!stylesActive() || shotInFlight || ocrInFlight) return
         val need = placements.filter { it.styleKey !in noStyle && styleCache[it.styleKey] == null }
         if (need.isEmpty()) return
         val wait = lastShotAt + SHOT_MIN_GAP_MS - now()
@@ -997,6 +1026,7 @@ class TranslatorService : AccessibilityService() {
             paintCachedTranslations()
         }
         ensureStyles()
+        maybeOcr()
     }
 
     private fun onShotFailed(reason: String, retry: Boolean) {
