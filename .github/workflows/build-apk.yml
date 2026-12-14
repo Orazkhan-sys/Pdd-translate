@@ -46,22 +46,37 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      # Feature/PR code never receives signing secrets. Release signing is separate.
-      - name: Restore trusted-branch debug signing key (optional)
+      # Every successful CI run gets a higher Android versionCode. Without this,
+      # a stable signature alone still would not ensure a monotonic upgrade.
+      - name: Set monotonic testing version
+        run: |
+          echo "PDD_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "PDD_VERSION_NAME=0.5.1-test.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      # NEVER expose signing secrets to feature/fix/PR code. Only a trusted
+      # direct push to main or release/** can use the persistent testing key.
+      - name: Restore protected test-update signing key
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pdd.jks"
-            chmod 600 "$RUNNER_TEMP/pdd.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/pdd.jks" >> "$GITHUB_ENV"
-            printf 'KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "Fixed debug signing key loaded for trusted branch"
-          else
-            echo "No fixed debug signing key: using default debug signing"
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] && [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::notice::Update-signing secrets are not configured; this run produces a reinstall-required debug APK."
+            exit 0
           fi
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Both KEYSTORE_BASE64 and KEYSTORE_PASSWORD are required."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pdd.jks"
+          chmod 600 "$RUNNER_TEMP/pdd.jks"
+          keytool -list -keystore "$RUNNER_TEMP/pdd.jks" -storepass "$KEYSTORE_PASSWORD" -alias pdd >/dev/null
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/pdd.jks" >> "$GITHUB_ENV"
+          printf 'KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "PDD_FIXED_SIGNING=true" >> "$GITHUB_ENV"
+          echo "Trusted testing certificate loaded; debug APK will be update-capable."
 
       - name: Run unit tests and Android lint
         run: gradle --no-daemon --stacktrace testDebugUnitTest lintDebug
@@ -69,10 +84,33 @@ jobs:
       - name: Build debug APK and unsigned release bundle
         run: gradle --no-daemon assembleDebug bundleRelease
 
-      - name: Upload debug APK (testing only)
+      - name: Verify debug APK signing certificate
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK" | grep "certificate SHA-256 digest" || exit 1
+          echo "Android versionCode: $PDD_VERSION_CODE"
+          if [ "${PDD_FIXED_SIGNING:-false}" = "true" ]; then
+            echo "Persistent test-update signature was used."
+          else
+            echo "::warning::This APK uses an ephemeral CI debug key and may require uninstalling the old app."
+          fi
+
+      - name: Upload upgrade-ready APK (trusted push with stable key)
+        if: env.PDD_FIXED_SIGNING == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: PDD-Translator-debug-APK
+          name: PDD-Translator-update-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload temporary debug APK (may require reinstall)
+        if: env.PDD_FIXED_SIGNING != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: PDD-Translator-ephemeral-debug-APK-REINSTALL-MAY-BE-REQUIRED
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 

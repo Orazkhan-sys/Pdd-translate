@@ -9,11 +9,17 @@ android {
         applicationId = "com.example.pddtranslator"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.5.1"
+        // CI uses its monotonically increasing GitHub Actions run number.
+        // Local builds retain a fixed development value; a signed update must
+        // always have a higher versionCode than the installed build.
+        versionCode = System.getenv("PDD_VERSION_CODE")?.toIntOrNull()
+            ?.takeIf { it > 10 } ?: 10
+        versionName = System.getenv("PDD_VERSION_NAME")?.takeIf { it.isNotBlank() }
+            ?: "0.5.1"
     }
-    // A fixed key (from GitHub Secrets) lets a new build install over the old one.
-    // Without secrets the build still works and uses a random debug key.
+    // Persistent test key is supplied via GitHub Secrets to trusted branches
+    // only. PR/fix builds use Android's ephemeral runner debug key; those APKs
+    // are deliberately labelled reinstall-required in the workflow.
     signingConfigs {
         create("fixed") {
             val path = System.getenv("KEYSTORE_PATH")
