@@ -1204,6 +1204,9 @@ class TranslatorService : AccessibilityService() {
         val minTouch = (44f * resources.displayMetrics.density).toInt()
         val map = LinkedHashMap<String, Rect>()
         for (item in view.interactive()) {
+            // OCR is a read-only enhancement. Never intercept touches on
+            // product-card badges, even when the compact overlay is ellipsized.
+            if (item.key.startsWith("ocr:")) continue
             val d = item.drawRect
             val box = PlateGeometry.zoneBox(
                 GrowLimit.Box(d.left, d.top, d.right, d.bottom), whole || item.expanded, minTouch
