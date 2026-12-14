@@ -81,7 +81,10 @@ class TranslatorService : AccessibilityService() {
         val rows: List<Row>,
         val composed: List<Placement>,
         val anchors: Set<String>,
-        val occluded: Int
+        val occluded: Int,
+        val cjkVisibleNodes: Int,
+        val searchBadgeNodes: Int,
+        val searchBadgeCandidates: Int
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -106,6 +109,8 @@ class TranslatorService : AccessibilityService() {
     private var lastLogHash = 0
     private var lastLogTime = 0L
     private val frameGuard = SceneGuard()
+    // Counts only. Never persist product names, prices, review text or screenshots.
+    private var lastCoverageSummary = "Экран ещё не просканирован"
     private val overlayLatency = OverlayLatencyTracker()
     private val sceneDigits = Regex("[0-9]+")
     private var lastScrollEventAt = 0L
@@ -236,6 +241,7 @@ class TranslatorService : AccessibilityService() {
 
     fun translationStatus(): String = translator?.state() ?: "Сервис выключен"
     fun overlayLatencyStatus(): String = overlayLatency.summary()
+    fun searchCoverageStatus(): String = lastCoverageSummary
     fun retryTranslationModel() { translator?.retry() }
 
     private fun isTargetActive(): Boolean =
@@ -593,6 +599,15 @@ class TranslatorService : AccessibilityService() {
             Placement(Rect(it.left, it.top, it.right, it.bottom), it.source, -1, true, false, grow)
         }
 
+        val cjkVisibleNodes = rows.count { Glossary.hasCjk(it.text) || Glossary.hasCjk(it.desc) }
+        val searchBadgeNodes = rows.count {
+            SearchBadgeClassifier.isWholeBadge(it.text) ||
+                SearchBadgeClassifier.isWholeBadge(it.desc)
+        }
+        val searchBadgeCandidates = candidates.count {
+            SearchBadgeClassifier.isWholeBadge(it.second)
+        }
+
         // A new tab can reuse the SAME Activity/window ID; Android often briefly exposes both
         // old and new views during animated transitions.
         val anchors = rows.asSequence()
@@ -603,7 +618,10 @@ class TranslatorService : AccessibilityService() {
                 "${it.vis.left / 12}:${it.vis.top / 16}:" +
                     it.text.replace(sceneDigits, "#").trim().take(56)
             }.toSet()
-        return ScanResult(root.windowId, rows, composed, anchors, state.occluded)
+        return ScanResult(
+            root.windowId, rows, composed, anchors, state.occluded,
+            cjkVisibleNodes, searchBadgeNodes, searchBadgeCandidates
+        )
     }
 
     /** Main thread: accept or reject a finished scan and paint. */
@@ -629,6 +647,10 @@ class TranslatorService : AccessibilityService() {
             return
         }
         if (result.occluded > 0) LogStore.countEvent("occludedScans")
+        lastCoverageSummary = "Последний экран: китайский текст (узлов): " +
+            result.cjkVisibleNodes + "; поисковые метки (узлов): " +
+            result.searchBadgeNodes + "; метки, допущенные к переводу: " +
+            result.searchBadgeCandidates + "; всего фраз: " + result.composed.size
         placements = result.composed
         translator?.updateVisibleTexts(result.composed.map { it.source })
         ensureStyles()
