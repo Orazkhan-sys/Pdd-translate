@@ -7,9 +7,9 @@ package com.example.pddtranslator
  */
 object SearchBadgeOcrPolicy {
     private val space = Regex("[\\s\\u00A0\\u200B]+")
-    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\\+?人好评|[0-9]+(?:[.,][0-9]+)?万\\+?人拼单)$""")
+    private val strongBadge = Regex("""^(?:[0-9]+(?:[.,][0-9]+)?万\+?人好评|[0-9]+(?:[.,][0-9]+)?万\+?人拼单)$""")
     private val straightDiscount = Regex("""^(?:鲜)?立减([0-9]{1,5})元$""")
-    private val storeSales = Regex("""^(?:本店已拼|全店总售)([0-9]+(?:[.,][0-9]+)?)(万)?\\+?(?:件)?$""")
+    private val storeSales = Regex("""^(?:本店已拼|全店总售)([0-9]+(?:[.,][0-9]+)?)(万)?\+?(?:件)?$""")
     private val rankNoDiscount = Regex("""^好评(?:率)?超[0-9]{1,3}%同款$""")
     private val rankDiscount = Regex("""^好评(?:率)?超[0-9]{1,3}%同款(?:鲜)?立减[0-9]{1,5}元$""")
     private val rankRestore = Regex("""^好评(?:率)?超[0-9]{1,3}%同款即将恢复原价$""")
