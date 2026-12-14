@@ -39,6 +39,42 @@ class SearchBadgeOcrPolicyTest {
             SearchBadgeOcrPolicy.compactRussian("未发货可秒退"))
     }
 
+    @Test fun recognizesSplitAndStandaloneSearchBadges() {
+        assertEquals(
+            listOf(SearchBadgeOcrPolicy.Run(0, 5, "好评超87%同款立减15元")),
+            SearchBadgeOcrPolicy.findRuns(
+                listOf("好评超", "87%", "同款", "¥", "立减", "15元")
+            )
+        )
+        assertEquals(
+            listOf(
+                SearchBadgeOcrPolicy.Run(1, 4, "好评超96%同款立减8元")
+            ),
+            SearchBadgeOcrPolicy.findRuns(
+                listOf("广告", "好评超", "96%同款", "立减", "8元")
+            )
+        )
+        assertEquals("Скидка 15¥",
+            SearchBadgeOcrPolicy.compactRussian("¥ 立减15元"))
+        assertEquals("Купили: 2752",
+            SearchBadgeOcrPolicy.compactRussian("本店已拼2752"))
+    }
+
+    @Test fun searchPageHeaderVariantsDoNotTriggerCheckoutOrProductDetails() {
+        assertTrue(SearchBadgeOcrPolicy.isSearchPage(
+            listOf("Товар ▼", "Актуальность ▼", "Продажи", "Цена")
+        ))
+        assertTrue(SearchBadgeOcrPolicy.isSearchPage(
+            listOf("商品▾", "综合", "销量", "价格")
+        ))
+        assertFalse(SearchBadgeOcrPolicy.isSearchPage(
+            listOf("商品详情", "价格", "品牌", "支付方式")
+        ))
+        assertFalse(SearchBadgeOcrPolicy.isSearchPage(
+            listOf("Товар", "Цена с купоном", "Покупка", "Возврат")
+        ))
+    }
+
     @Test fun ignoresPhotoAndUnrelatedTextEvenIfChinese() {
         for (s in listOf(
             "潜水装备", "漫画", "全干式潜水套装", "收货地址", "付款方式",

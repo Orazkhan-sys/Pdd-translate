@@ -109,6 +109,7 @@ class TranslatorService : AccessibilityService() {
     private var placements: List<Placement> = emptyList()
     private var filteredDebugRects: List<Rect> = emptyList()
     private var ocrPlacements: List<Placement> = emptyList()
+    private var ocrUnmatchedRects: List<Rect> = emptyList()
     private var ocrSearchPage = false
     private var ocrInFlight = false
     private var lastOcrAt = 0L
@@ -322,6 +323,7 @@ class TranslatorService : AccessibilityService() {
         placements = emptyList()
         filteredDebugRects = emptyList()
         ocrPlacements = emptyList()
+        ocrUnmatchedRects = emptyList()
         ocrSearchPage = false
         styleWaitStartedAt.clear()
         lastFrameCount = -1
@@ -346,6 +348,7 @@ class TranslatorService : AccessibilityService() {
         placements = emptyList()
         filteredDebugRects = emptyList()
         ocrPlacements = emptyList()
+        ocrUnmatchedRects = emptyList()
         ocrSearchPage = false
         lastFrameCount = -1
         lastFrameHash = 0
@@ -698,6 +701,7 @@ class TranslatorService : AccessibilityService() {
             lastOcrSceneFingerprint = fingerprint
             lastOcrGeneration = -1
             ocrPlacements = emptyList()
+            ocrUnmatchedRects = emptyList()
         }
         // Only the search category + sorting controls qualify this screen for
         // screenshot OCR. Checkout, chats and individual product pages are excluded.
@@ -705,11 +709,15 @@ class TranslatorService : AccessibilityService() {
             it.vis.top < resources.displayMetrics.heightPixels / 3
         }.flatMap { listOf(it.text, it.desc) }
         ocrSearchPage = SearchBadgeOcrPolicy.isSearchPage(header)
-        if (!ocrSearchPage || !prefs().getBoolean("ocr_badges", false)) ocrPlacements = emptyList()
+        if (!ocrSearchPage || !prefs().getBoolean("ocr_badges", false)) {
+            ocrPlacements = emptyList()
+            ocrUnmatchedRects = emptyList()
+        }
         translator?.updateVisibleTexts(result.composed.map { it.source })
-        ensureStyles()
         paintCachedTranslations()
+        // OCR should not be starved by optional appearance sampling.
         maybeOcr()
+        ensureStyles()
         maybeLog(result.rows)
         ensureWatchdog()
     }
@@ -726,9 +734,10 @@ class TranslatorService : AccessibilityService() {
             // Debug markers can still explain a page with filtered Chinese
             // nodes even when there are no candidates to translate.
             val debug = prefs().getBoolean("debug", false)
-            if (debug && filteredDebugRects.isNotEmpty()) {
+            if (debug && (filteredDebugRects.isNotEmpty() ||
+                    ocrUnmatchedRects.isNotEmpty())) {
                 overlay?.debug = true
-                overlay?.show(emptyList(), filteredDebugRects)
+                overlay?.show(emptyList(), filteredDebugRects + ocrUnmatchedRects)
             } else clearOverlay()
             lastFrameCount = 0
             lastFrameHash = 0
@@ -806,12 +815,14 @@ class TranslatorService : AccessibilityService() {
             handler.removeCallbacks(paintTick)
             handler.postDelayed(paintTick, fallbackRetryMs!!)
         }
-        if (debug) for (rect in filteredDebugRects) hash = hash * 31 + rect.hashCode()
+        if (debug) for (rect in filteredDebugRects + ocrUnmatchedRects)
+            hash = hash * 31 + rect.hashCode()
         if (hash == lastFrameHash && items.size == lastFrameCount) return
         lastFrameHash = hash
         lastFrameCount = items.size
         overlay?.debug = debug
-        overlay?.show(items, if (debug) filteredDebugRects else emptyList())
+        overlay?.show(items,
+            if (debug) filteredDebugRects + ocrUnmatchedRects else emptyList())
         if (items.any { it.text != null }) overlayLatency.onOverlayPaint(now())
         syncZones()
     }
@@ -1040,8 +1051,8 @@ class TranslatorService : AccessibilityService() {
             lastFrameHash = 0
             paintCachedTranslations()
         }
-        ensureStyles()
         maybeOcr()
+        ensureStyles()
     }
 
     /**
@@ -1064,6 +1075,7 @@ class TranslatorService : AccessibilityService() {
         }
         if (ocrInFlight || touchActive || translator == null) return
         if (shotInFlight) {
+            ocrState = "ожидание снимка после подбора оформления"
             handler.removeCallbacks(ocrTick)
             handler.postDelayed(ocrTick, SHOT_MIN_GAP_MS)
             return
@@ -1077,7 +1089,12 @@ class TranslatorService : AccessibilityService() {
             handler.postDelayed(ocrTick, settle)
             return
         }
-        if (lastOcrAt > 0L && now() - lastOcrAt < OCR_MIN_GAP_MS) return
+        val cooldown = lastOcrAt + OCR_MIN_GAP_MS - now()
+        if (lastOcrAt > 0L && cooldown > 0L) {
+            handler.removeCallbacks(ocrTick)
+            handler.postDelayed(ocrTick, cooldown)
+            return
+        }
         if (lastOcrGeneration == scanGeneration) return
 
         val generation = scanGeneration
@@ -1136,6 +1153,10 @@ class TranslatorService : AccessibilityService() {
                             }
                             val scaleX = screen.widthPixels.toFloat() / width
                             val scaleY = screen.heightPixels.toFloat() / height
+                            ocrUnmatchedRects = result.unmatchedRects.map { r ->
+                                Rect((r.left * scaleX).toInt(), (r.top * scaleY).toInt(),
+                                    (r.right * scaleX).toInt(), (r.bottom * scaleY).toInt())
+                            }
                             ocrPlacements = result.found.mapNotNull { item ->
                                 val rect = Rect(
                                     (item.rect.left * scaleX).toInt(),
@@ -1151,15 +1172,19 @@ class TranslatorService : AccessibilityService() {
                             ocrState = "на экране: китайских строк " +
                                 result.chineseLines + ", совпадений шаблона " +
                                 result.patternMatches + ", меток на светлом фоне " +
-                                result.brightMatches + ", показано " + ocrPlacements.size
+                                result.brightMatches + ", показано " + ocrPlacements.size +
+                                "; OCR без перевода: " + ocrUnmatchedRects.size
                             lastFrameHash = 0
                             paintCachedTranslations(force = true)
+                            // Resume optional style sampling after OCR's temporary screenshot.
+                            ensureStyles()
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
                         ocrInFlight = false
                         ocrState = "Android отклонил снимок (код $errorCode)"
+                        ensureStyles()
                     }
                 })
         } catch (_: Exception) {
