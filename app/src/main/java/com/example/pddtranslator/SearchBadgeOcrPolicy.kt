@@ -39,7 +39,8 @@ object SearchBadgeOcrPolicy {
                 return if (suffix.isEmpty()) "Купили: " + amount.replace(',', '.') else {
                     // Reuse the existing 万 = 10,000 formatter through a
                     // canonical source to retain precise Russian numbers.
-                    Glossary.translate("本店已拼" + amount + "万")
+                    Glossary.translate("本店已拼" + amount + "万" +
+                        if (s.contains('+')) "+" else "")
                 }
             }
             return Glossary.translate(s)
