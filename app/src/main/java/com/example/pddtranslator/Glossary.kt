@@ -64,6 +64,11 @@ object Glossary {
         "更多支付方式" to "Другие способы оплаты",
         "支付宝" to "Alipay",
         "拼多多" to "Pinduoduo",
+        // Small search-result captions frequently rendered outside Accessibility.
+        "正品发票" to "Оригинал с чеком",
+        "即将恢复原价" to "Скоро прежняя цена",
+        "厂家直销" to "Напрямую от производителя",
+        "极速发货" to "Быстрая отправка",
         "可绑定" to "можно привязать",
         "银行卡" to "банк. карты",
         "商品评价" to "Отзывы о товаре",
@@ -247,6 +252,14 @@ object Glossary {
         },
         Rule(Regex("好评(?:率)?超([0-9]{1,3})%同款即将恢复原价")) { m ->
             "Оценки лучше, чем у " + m.groupValues[1] + "% аналогов · Скоро прежняя цена"
+        },
+        Rule(Regex("([0-9]+(?:[.,][0-9]+)?)万(\\+)?人好评")) { m ->
+            "Хороших отзывов: " + big(m.groupValues[1].replace(',', '.')) +
+                if (m.groupValues[2].isEmpty()) "" else "+"
+        },
+        Rule(Regex("([0-9]+(?:[.,][0-9]+)?)万(\\+)?人拼单")) { m ->
+            "Совместных покупок: " + big(m.groupValues[1].replace(',', '.')) +
+                if (m.groupValues[2].isEmpty()) "" else "+"
         },
         // Search-result popularity, 万 = 10 000. Do not misinterpret as "sold out".
         Rule(Regex("本店已拼([0-9]+(?:[.,][0-9]+)?)万(\\+)?")) { m ->

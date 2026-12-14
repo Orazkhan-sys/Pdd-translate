@@ -47,5 +47,7 @@ android {
 }
 dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
+    // Bundled Chinese OCR: only enabled for opt-in search-result commerce badges.
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     testImplementation("junit:junit:4.13.2")
 }
