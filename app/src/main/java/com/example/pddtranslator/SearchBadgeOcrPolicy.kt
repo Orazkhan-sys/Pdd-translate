@@ -75,19 +75,29 @@ object SearchBadgeOcrPolicy {
      */
     fun isSearchPage(labels: Collection<String>): Boolean {
         val compact = labels.map(::normalize)
-        // Accessibility sometimes joins the filter text with an arrow,
-        // selected item count or another short sibling label.
-        // Limit matches to small header nodes to avoid product descriptions.
+        // The short category control and TWO separate sorting controls are
+        // required. Never trigger on "商品详情" + "价格" (a product details page).
+        // Android may append ▼/▾ after a native header label.
+        fun matchesControl(label: String, token: String): Boolean =
+            label.startsWith(token) &&
+                label.drop(token.length).all { !it.isLetterOrDigit() }
+
+        val categoryTokens = listOf(
+            "商品", "货品", "Товар", "商品搜索", "搜索商品", "Поиск"
+        )
+        val sortingTokens = listOf(
+            "综合", "销量", "价格", "筛选", "品牌",
+            "Актуальность", "Продажи", "Цена", "Бренд", "销量优先", "综合排序"
+        )
         val category = compact.any { label ->
-            label.length <= 24 && listOf("商品", "货品", "Товар",
-                "商品搜索", "搜索商品", "Поиск").any { label.startsWith(it) }
+            label.length <= 24 && categoryTokens.any { matchesControl(label, it) }
         }
-        val sorting = compact.any { label ->
-            label.length <= 32 && listOf("综合", "销量", "价格", "筛选",
-                "品牌", "Актуальность", "Продажи", "Цена", "Бренд",
-                "销量优先", "综合排序").any { label.startsWith(it) }
+        val sorting = sortingTokens.count { token ->
+            compact.any { label ->
+                label.length <= 32 && matchesControl(label, token)
+            }
         }
-        return category && sorting
+        return category && sorting >= 2
     }
 
     /**
