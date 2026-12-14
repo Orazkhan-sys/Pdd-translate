@@ -39,6 +39,11 @@ class SmartTranslator(private val onChanged: () -> Unit) {
             size > 600
     }
     private val failedAt = HashMap<String, Long>()
+    private var visibleChinese: Set<String> = emptySet()
+    private var visibleEnglish: Set<String> = emptySet()
+    // Original Chinese phrase -> English-only result to be translated a second
+    // time. This map stays in memory and is wiped on viewport invalidation.
+    private val englishFallback = LinkedHashMap<String, String>()
     private var closed = false
 
     private companion object {
@@ -98,8 +103,8 @@ class SmartTranslator(private val onChanged: () -> Unit) {
     /** Replaces both queues atomically from a single accepted viewport scan. */
     fun updateVisibleTexts(texts: Collection<String>) {
         if (closed) return
-        val zh = ArrayList<String>()
-        val en = ArrayList<String>()
+        val zh = LinkedHashSet<String>()
+        val en = LinkedHashSet<String>()
         for (raw in texts) {
             when (TranslationRouter.source(raw)) {
                 TranslationRouter.Source.CHINESE -> zh.add(raw)
@@ -107,32 +112,58 @@ class SmartTranslator(private val onChanged: () -> Unit) {
                 TranslationRouter.Source.NONE -> Unit
             }
         }
+        visibleChinese = zh
+        visibleEnglish = en
+        // Preserve pending fallbacks only while their original labels are visible.
+        englishFallback.keys.retainAll(visibleChinese)
         chinese.viewport.replace(zh) { shouldSkip(it, chinese) }
-        english.viewport.replace(en) { shouldSkip(it, english) }
+        refreshEnglishQueue()
+        ensureLane(chinese)
+        ensureLane(english)
+    }
 
-        for (lane in listOf(chinese, english)) {
-            if (lane.ready) {
-                drain(lane)
-            } else if (!lane.downloading && lane.viewport.size() > 0 &&
-                (lane.error == null ||
-                    SystemClock.uptimeMillis() - lane.lastAttempt >= RETRY_DOWNLOAD_MS)
-            ) {
-                // Load English lazily on the first actual English phrase.
-                startLane(lane)
-            }
+    private fun ensureLane(lane: Lane) {
+        if (lane.ready) {
+            drain(lane)
+        } else if (!lane.downloading && lane.viewport.size() > 0 &&
+            (lane.error == null ||
+                SystemClock.uptimeMillis() - lane.lastAttempt >= RETRY_DOWNLOAD_MS)
+        ) {
+            startLane(lane)
         }
+    }
+
+    private fun refreshEnglishQueue() {
+        val wanted = LinkedHashSet<String>(visibleEnglish)
+        val finished = ArrayList<String>()
+        for ((chineseRaw, englishText) in englishFallback) {
+            if (chineseRaw !in visibleChinese) continue
+            // Some short English outputs have an exact safe Russian glossary.
+            val ready = EnglishGlossary.translate(englishText) ?: translated[englishText]
+            if (ready != null) {
+                translated[chineseRaw] = ready
+                finished.add(chineseRaw)
+            } else wanted.add(englishText)
+        }
+        for (source in finished) englishFallback.remove(source)
+        english.viewport.replace(wanted) { shouldSkip(it, english) }
+        ensureLane(english)
     }
 
     private fun shouldSkip(source: String, lane: Lane): Boolean =
         Glossary.translate(source) != null ||
             EnglishGlossary.translate(source) != null ||
             translated.containsKey(source) || isFailed(source) ||
+            (lane === chinese && englishFallback.containsKey(source)) ||
             source == lane.inflight
 
     /** Drop pending work from all previous tabs, screens and scroll positions. */
     fun clearViewport() {
         chinese.viewport.clear()
         english.viewport.clear()
+        visibleChinese = emptySet()
+        visibleEnglish = emptySet()
+        englishFallback.clear()
     }
 
     /** Return cached/local dictionary text only; never launch a translation here. */
@@ -163,22 +194,55 @@ class SmartTranslator(private val onChanged: () -> Unit) {
             .addOnSuccessListener { result ->
                 if (closed) return@addOnSuccessListener
                 val resultText = result.trim()
-                if (resultText.isNotEmpty() && resultText != source) {
+                val decision = TranslationOutputGuard.decide(source, resultText)
+                var notifyOriginal = false
+                if (lane === chinese && decision == TranslationOutputGuard.Decision.RETRY_FROM_ENGLISH) {
+                    // Some on-device Chinese outputs are English despite the
+                    // explicitly configured Russian target. Do not display them.
+                    englishFallback[source] = resultText
+                    if (chinese.viewport.isVisible(source)) refreshEnglishQueue()
+                    notifyOriginal = chinese.viewport.isVisible(source)
+                } else if (decision == TranslationOutputGuard.Decision.ACCEPT) {
                     translated[source] = resultText
+                    if (lane === english) {
+                        val matches = englishFallback.filterValues { it == source }.keys.toList()
+                        for (original in matches) {
+                            translated[original] = resultText
+                            notifyOriginal = notifyOriginal || original in visibleChinese
+                            englishFallback.remove(original)
+                        }
+                    }
                 } else {
                     markFailed(source)
+                    if (lane === english) {
+                        val matches = englishFallback.filterValues { it == source }.keys.toList()
+                        for (original in matches) {
+                            markFailed(original)
+                            notifyOriginal = notifyOriginal || original in visibleChinese
+                            englishFallback.remove(original)
+                        }
+                    }
                 }
                 lane.working = false
                 lane.inflight = null
-                if (lane.viewport.isVisible(source)) onChanged()
+                if (lane.viewport.isVisible(source) || notifyOriginal) onChanged()
                 drain(lane)
             }
             .addOnFailureListener {
                 if (closed) return@addOnFailureListener
                 markFailed(source)
+                var notifyOriginal = false
+                if (lane === english) {
+                    val matches = englishFallback.filterValues { it == source }.keys.toList()
+                    for (original in matches) {
+                        markFailed(original)
+                        notifyOriginal = notifyOriginal || original in visibleChinese
+                        englishFallback.remove(original)
+                    }
+                }
                 lane.working = false
                 lane.inflight = null
-                if (lane.viewport.isVisible(source)) onChanged()
+                if (lane.viewport.isVisible(source) || notifyOriginal) onChanged()
                 drain(lane)
             }
     }
