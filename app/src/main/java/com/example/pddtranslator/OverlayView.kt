@@ -165,15 +165,21 @@ class OverlayView(context: Context) : View(context) {
 
     private fun fit(item: Item, text: String): Fitted {
         val rect = item.rect
-        val look = lookOf(item.style)
-        val width = max(1, rect.width() - (2f * pad).toInt())
         val baseH = rect.height()
+        val paragraph = OverlayTypography.isParagraph(text, rect.width(), baseH, density)
+        val sampledLook = lookOf(item.style)
+        val look = if (paragraph) Look(sampledLook.color, sampledLook.bold, Layout.Alignment.ALIGN_NORMAL)
+            else sampledLook
+        val width = max(1, rect.width() - (2f * pad).toInt())
         val availH = max(baseH, item.growTo - rect.top)
-        // The original text size is the upper limit: the translation never looks bigger.
         val original = item.style?.fontPx ?: 0f
-        val maxSize = if (original > 0f) min(original, 40f * density) else min(baseH * 0.75f, 18f * density)
-        val readable = 12f * density
-        val minSize = 8f * density
+        // Adjacent review sentences must not jump from large to tiny fonts just
+        // because one translated sentence is longer. Ellipsize and allow tap-to-expand.
+        val maxSize = if (paragraph) OverlayTypography.paragraphFontPx(metrics.scaledDensity)
+            else if (original > 0f) min(original, 40f * density)
+            else min(baseH * 0.75f, 18f * density)
+        val readable = if (paragraph) maxSize else 12f * density
+        val minSize = if (paragraph) maxSize else 8f * density
 
         if (availH > baseH) {
             // Long paragraph: keep the original box if a readable size fits there,
@@ -192,14 +198,18 @@ class OverlayView(context: Context) : View(context) {
 
     /** The whole text: a wider/taller plate near the original, kept on screen. */
     private fun fitExpanded(item: Item, text: String, normalSize: Float): Fitted {
-        val look = lookOf(item.style)
+        val sampledLook = lookOf(item.style)
+        val paragraph = OverlayTypography.isParagraph(text, item.rect.width(), item.rect.height(), density)
+        val look = if (paragraph) Look(sampledLook.color, sampledLook.bold, Layout.Alignment.ALIGN_NORMAL)
+            else sampledLook
         val margin = (8f * density).toInt()
         val wide = (metrics.widthPixels * 0.6f).toInt()
         val boxW = PlateGeometry.expandedWidth(item.rect.width(), wide, metrics.widthPixels, margin)
         val width = max(1, boxW - (2f * pad).toInt())
         val original = item.style?.fontPx ?: 0f
         val cap = max(12f * density, if (original > 0f) min(original, 40f * density) else 18f * density)
-        val size = min(max(normalSize, 12f * density), cap)
+        val size = if (paragraph) OverlayTypography.paragraphFontPx(metrics.scaledDensity)
+            else min(max(normalSize, 12f * density), cap)
         val layout = build(text, size, width, 0, look)
         val r = item.rect
         val box = PlateGeometry.expandedBox(
@@ -239,6 +249,8 @@ class OverlayView(context: Context) : View(context) {
                 canvas.drawRect(rect, border)
             }
             canvas.save()
+            // Never let a long label spill outside its own rectangle or cover a neighbour.
+            canvas.clipRect(rect)
             canvas.translate(rect.left + pad, rect.top + (rect.height() - layout.height) / 2f)
             layout.draw(canvas)
             canvas.restore()
