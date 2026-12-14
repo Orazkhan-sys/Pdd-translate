@@ -12,6 +12,8 @@ object SearchBadgeOcrPolicy {
     private val storeSales = Regex("""^(?:本店已拼|全店总售)[0-9]+(?:(?:[.,][0-9]+)?万)?\+?件?$""")
     private val icon = Regex("""[￥¥↘↓⚡](?=立减|大促直降)""")
     private val combined = Regex("""^([0-9]+(?:[.,][0-9]+)?万\+?人好评)(?:鲜?立减|大促直降)([0-9]{1,5})元$""")
+    private val discountThenPrice = Regex("""^(?:鲜?立减|大促直降)([0-9]{1,5})元即将恢复原价$""")
+    private val limitedStock = Regex("""^(?:好评(?:率)?超([0-9]{1,3})%同款)?仅剩([0-9]{1,5})件$""")
     private val otherBadges = setOf(
         "未发货可秒退", "正品发票", "先用后付",
         "即将恢复原价", "厂家直销", "极速发货"
@@ -28,6 +30,14 @@ object SearchBadgeOcrPolicy {
     fun translationFor(raw: String): String? {
         val s = normalize(raw)
         if (s == "即将恢复原价未发货可秒退") return "Скоро прежняя цена · Возврат до отправки"
+        discountThenPrice.matchEntire(s)?.let {
+            return "−" + it.groupValues[1] + " ¥ · Скоро прежняя цена"
+        }
+        limitedStock.matchEntire(s)?.let {
+            val ranking = it.groupValues[1]
+            val stock = "Осталось всего " + it.groupValues[2] + " шт."
+            return if (ranking.isEmpty()) stock else "Лучше $ranking% аналогов · $stock"
+        }
         combined.matchEntire(s)?.let { m ->
             val reviews = Glossary.translate(m.groupValues[1]) ?: return null
             return reviews + " · −" + m.groupValues[2] + " ¥"
@@ -59,7 +69,9 @@ object SearchBadgeOcrPolicy {
         return fallback
     }
 
-    /** A read-only OCR caption cannot be expanded. Keep the discount and count visible. */
+    // Pick the same wording for a known search badge before measuring its
+    // layout. A few pixels of OCR jitter must never select a different phrase.
+    private val discountAmount = Regex("""(?:Скидка |−)([0-9]+) *¥""")
     fun narrowRussian(text: String): String = text
         .replace("Скоро прежняя цена", "Скоро дороже")
         .replace("Цена скоро вырастет", "Скоро дороже")
@@ -68,7 +80,7 @@ object SearchBadgeOcrPolicy {
         .replace("Возврат до отправки", "Возврат до отгр.")
         .replace("Осталось всего ", "Осталось ")
         .replace("Отправка за ", "За ")
-        .replace("Скидка ", "−")
+        .replace(discountAmount) { "−" + it.groupValues[1] + " ¥" }
         .replace("Распродажа ", "")
 
     /**

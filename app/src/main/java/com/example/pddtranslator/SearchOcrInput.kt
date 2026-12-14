@@ -11,15 +11,18 @@ import kotlin.math.roundToInt
 /** One on-device recognition request, with isolated lines on supported result grids. */
 internal class SearchOcrInput private constructor(
     val image: Bitmap,
-    private val tiles: List<Tile>
+    private val tiles: List<Tile>,
+    private val obstruction: Rect? = null
 ) {
     private class Tile(val input: Rect, val screen: Rect, val sales: Boolean)
     val counterRows get() = tiles.count { it.sales }
 
+    /** An identifier is valid only on this sheet. Never match cards by screen position. */
+    fun tileIndex(box: Rect): Int = tiles.indexOfFirst { it.input.contains(box.centerX(), box.centerY()) }
+
     /** Broader translation is restricted to a single identified metadata strip. */
     fun bandFor(box: Rect): SearchCaption.Band {
-        val tile = tiles.firstOrNull { it.input.contains(box.centerX(), box.centerY()) }
-            ?: return SearchCaption.Band.UNVERIFIED
+        val tile = tiles.getOrNull(tileIndex(box)) ?: return SearchCaption.Band.UNVERIFIED
         if (box.top < tile.input.top - 8 || box.bottom > tile.input.bottom + 8 ||
             box.left < tile.input.left - 8 || box.right > tile.input.right + 8) {
             return SearchCaption.Band.UNVERIFIED
@@ -29,16 +32,19 @@ internal class SearchOcrInput private constructor(
 
     /** Restore exact screen coordinates, without extrapolating into a neighbouring price. */
     fun screenRect(box: Rect, sales: Boolean? = null): Rect? {
-        if (tiles.isEmpty()) return Rect(box)
-        val tile = tiles.firstOrNull { it.input.contains(box.centerX(), box.centerY()) }
-            ?: return null
+        fun blocked(r: Rect) = obstruction != null && Rect.intersects(obstruction, r)
+        if (tiles.isEmpty()) return Rect(box).takeUnless { blocked(it) }
+        val tile = tiles.getOrNull(tileIndex(box)) ?: return null
         if (sales != null && tile.sales != sales) return null
         val src = tile.input
         val dst = tile.screen
         fun x(value: Int) = dst.left + ((value - src.left) * dst.width().toFloat() / src.width()).roundToInt()
         fun y(value: Int) = dst.top + ((value - src.top) * dst.height().toFloat() / src.height()).roundToInt()
         val result = Rect(x(box.left), y(box.top), x(box.right), y(box.bottom))
-        return result.takeIf { it.intersect(dst) }
+        if (!result.intersect(dst)) return null
+        // Even if OCR returned only the visible prefix, check the entire number area.
+        val row = if (tile.sales) Rect(dst.left, result.top, dst.right, result.bottom) else result
+        return result.takeUnless { blocked(row) }
     }
 
     companion object {
@@ -56,10 +62,14 @@ internal class SearchOcrInput private constructor(
             } finally {
                 if (preview !== source) preview.recycle()
             }
+            val obstruction = SearchCardRows.topButton(pixels, h)?.let {
+                Rect((it.x - 30) * source.width / w, (it.y - 30) * source.height / h,
+                    (it.x + 30) * source.width / w, (it.y + 30) * source.height / h)
+            }
             val bands = SearchCardRows.find(pixels, h)
             // A single ambiguous match need not be a product grid. Retain the
             // original full-frame reader on other layouts and sparse pages.
-            if (bands.count { it.sales } < 2) return SearchOcrInput(source, emptyList())
+            if (bands.count { it.sales } < 2) return SearchOcrInput(source, emptyList(), obstruction)
 
             val tiles = bands.mapIndexed { index, b ->
                 val top = index * STRIDE + PAD
@@ -71,25 +81,35 @@ internal class SearchOcrInput private constructor(
             val sheet = Bitmap.createBitmap(w + PAD * 2, STRIDE * tiles.size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(sheet)
             canvas.drawColor(Color.WHITE)
-            // Both grey counters and red promotions have contrast in the green
-            // channel. Darken thin strokes while keeping near-white gaps white.
-            fun ink(gain: Float): Paint {
+            // Green improves red lettering. Include blue on promo rows for
+            // the green pay-later badge. Keep the grey counter filter unchanged.
+            fun ink(gain: Float, blueShare: Float = 0f): Paint {
                 val bias = 255f - 238f * gain
+                val blue = gain * blueShare
+                val green = gain - blue
                 return Paint(Paint.FILTER_BITMAP_FLAG).apply {
                     colorFilter = ColorMatrixColorFilter(floatArrayOf(
-                        0f, gain, 0f, 0f, bias,
-                        0f, gain, 0f, 0f, bias,
-                        0f, gain, 0f, 0f, bias,
+                        0f, green, blue, 0f, bias,
+                        0f, green, blue, 0f, bias,
+                        0f, green, blue, 0f, bias,
                         0f, 0f, 0f, 1f, 0f
                     ))
                 }
             }
             val grey = ink(2.65f)
-            val red = ink(1.35f)
-            for (tile in tiles) {
-                canvas.drawBitmap(source, tile.screen, tile.input, if (tile.sales) grey else red)
+            val promo = ink(1.35f, 0.65f)
+            val erase = Paint().apply { color = Color.WHITE }
+            for ((index, tile) in tiles.withIndex()) {
+                canvas.drawBitmap(source, tile.screen, tile.input, if (tile.sales) grey else promo)
+                val band = bands[index]
+                val icon = SearchCardRows.iconCenter(pixels, band)
+                if (icon >= 0) {
+                    val x = tile.input.left + 2 * (icon - band.left)
+                    canvas.drawRect((x - 20).toFloat(), tile.input.top.toFloat(),
+                        (x + 20).toFloat(), tile.input.bottom.toFloat(), erase)
+                }
             }
-            return SearchOcrInput(sheet, tiles)
+            return SearchOcrInput(sheet, tiles, obstruction)
         }
     }
 }

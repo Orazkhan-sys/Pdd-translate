@@ -800,9 +800,9 @@ class TranslatorService : AccessibilityService() {
             // A pending translation or a diagnostic outline does not cover the source.
             if (isOcr && items.any { it.text != null && Rect.intersects(it.rect, placement.rect) }) continue
             val translation = if (caption != null) {
-                caption.render { translator?.lookup(it) }
+                caption.display { translator?.lookup(it) }
             } else if (ocrSearchPage && SearchBadgeClassifier.isWholeBadge(placement.source)) {
-                SearchBadgeOcrPolicy.compactRussian(placement.source)
+                SearchBadgeOcrPolicy.compactRussian(placement.source)?.let(SearchBadgeOcrPolicy::narrowRussian)
             } else {
                 translator?.lookup(placement.source) ?: Glossary.translate(placement.source)
             }

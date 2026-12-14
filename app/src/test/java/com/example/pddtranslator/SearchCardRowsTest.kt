@@ -35,6 +35,38 @@ class SearchCardRowsTest {
         }
     }
 
+    @Test fun masksOnlyDenseIconsInPromotions() {
+        val band = SearchCardRows.Band(6, 410, 282, 445, false)
+        ink(14, 419, 247, 436, 0xce301a)
+        assertEquals(-1, SearchCardRows.iconCenter(pixels, band))
+        for (x in listOf(14, 154)) for (color in listOf(0xc12521, 0x30ba32)) {
+            pixels.fill(-1)
+            for (y in 419..434) for (i in x until x + 18) {
+                if (i !in (x + 5)..(x + 11) || y !in 423..428) pixels[y * w + i] = color
+            }
+            ink(x + 21, 418, x + 85, 435, color)
+            assertEquals(x + 9, SearchCardRows.iconCenter(pixels, band))
+            assertEquals(-1, SearchCardRows.iconCenter(pixels, SearchCardRows.Band(6, 410, 282, 445, true)))
+        }
+    }
+
+    @Test fun identifiesFloatingChevronWithoutDiscardingTheBottomRow() {
+        card(0, 1136, 116)
+        card(w / 2, 1136, 116)
+        assertNull(SearchCardRows.topButton(pixels, h))
+        val cx = 521
+        val tip = 1144
+        for (y in tip - 10..tip + 36) for (x in cx - 23..cx + 23) pixels[y * w + x] = -1
+        for (d in 0..11) {
+            pixels[(tip + d) * w + cx - d] = 0x333333
+            pixels[(tip + d) * w + cx + d] = 0x333333
+        }
+        val button = requireNotNull(SearchCardRows.topButton(pixels, h))
+        assertEquals(cx, button.x)
+        assertEquals(tip + 17, button.y)
+        assertEquals(4, SearchCardRows.find(pixels, h).size)
+    }
+
     @Test fun skipsHeaderAndRedBannersWithoutGreyText() {
         card(0, 120, 115)
         ink(0, 501, w, 520, 0xba2800)

@@ -30,6 +30,9 @@ internal class SearchCaption private constructor(
         return translated.joinToString(" · ") + suffix
     }
 
+    fun display(lookup: (String) -> String?): String? =
+        render(lookup)?.let(SearchBadgeOcrPolicy::narrowRussian)
+
     companion object {
         private val allowed = Regex("""[\u4E00-\u9FFF0-9%+.,!()·•:~\-]+""")
         private val privateOrAction = Regex("""收货|地址|联系电话|手机号|验证码|订单|付款|支付|银行卡|客服|私信|立即购买|加入购物车|商品详情|[0-9]{9,}""")
@@ -38,14 +41,44 @@ internal class SearchCaption private constructor(
         private val russian = Regex("[А-Яа-яЁё]")
         private val badgeStart = Regex("""^(?:好评(?:率)?超[0-9]{1,3}%同款|[0-9]+(?:[.,][0-9]+)?万\+?人好评|[0-9]+小时内?发货|即将售罄|即将恢复原价|鲜?立减[0-9]+元|先用后付)""")
         private val salesNumber = Regex("""^(.+?)([0-9]+(?:[.,][0-9]+)?)(万?)(\+?)(件?)$""")
-        private val confusedStore = Regex("""^本店[已己巳][拼拚](?=[0-9])""")
+        private val confusedStore = Regex("""^本店[已己巳][拼拚併](?=[0-9])""")
+        private val confusedTotal = Regex("""^全店[总總]售(?=[0-9])""")
+        private val incompleteCounter = Regex("""^(?:本店(?:[已己巳拼拚])?|全店[总總]?)$""")
         private val decorative = Regex("""[⏰⏱⌚🕒⏳](?:\uFE0F)?(?=仅剩|还剩|限时)""")
+
+        // A filled ¥ square can resemble "8" or "S". Only strip an
+        // isolated glyph in the icon slot of a verified promotion. In particular,
+        // do not change the threshold in 满8立减, or a price or counter.
+        private val discountIcon = Regex("""(^|同款|人好评)[8Ss￥¥↘↓⚡](?=(?:立减|大促直降)[0-9]{1,5}元)""")
+        private val clockIcon = Regex("""(^|同款)[Oo0](?=仅剩[0-9]+件$)""")
+        private val rating = Regex("""^好[评評平](?:率)?超([0-9]{1,3})%[同问][款欵]""")
+        private val separator = Regex("""[·•]+(?=立减|仅剩|即将恢复原价|未发货可秒退|大促直降)""")
+        private val restorePrice = Regex("""[即卽][将將]恢[复復複]原[价價]$""")
+
+        private fun promo(raw: String): String =
+            raw.replace(decorative, "").replace(restorePrice, "即将恢复原价")
+                .replace(separator, "")
+                .replace(rating) { "好评超" + it.groupValues[1] + "%同款" }
+                .replace(discountIcon) { it.groupValues[1] }
+                .replace(clockIcon) { it.groupValues[1] }
+
+        /** Only join neighbouring fragments of one verified strip. In
+         * particular, include numeric-only lines (decimal, 万 and +).
+         * Never invent a new model request by joining unrelated promotions. */
+        fun joinRow(fragments: List<String>, band: Band): SearchCaption? {
+            if (band == Band.UNVERIFIED || fragments.size !in 2..24) return null
+            val caption = read(fragments.joinToString(""), band) ?: return null
+            return caption.takeIf { it.modelInputs.isEmpty() || (it.sales && it.source.any(Char::isDigit)) }
+        }
 
         fun read(raw: String, band: Band): SearchCaption? {
             if (raw.length !in 2..70) return null
             var s = SearchBadgeOcrPolicy.normalize(Normalizer.normalize(raw, Normalizer.Form.NFKC))
-            if (band == Band.SALES) s = s.replace(confusedStore, "本店已拼")
-            if (band == Band.PROMO) s = s.replace(decorative, "")
+            if (band == Band.SALES) {
+                s = s.replace(confusedStore, "本店已拼").replace(confusedTotal, "全店总售")
+                if (incompleteCounter.matches(s)) return null
+            }
+            if (band == Band.PROMO) s = promo(s)
             val known = SearchBadgeOcrPolicy.compactRussian(s)
             if (known != null) {
                 val sales = SearchBadgeOcrPolicy.isStoreSales(s)
@@ -59,12 +92,14 @@ internal class SearchCaption private constructor(
                 privateOrAction.containsMatchIn(s) || price.containsMatchIn(s)) return null
 
             if (band == Band.SALES) {
+                // A valid counter with either of these prefixes was already
+                // matched above. Never salvage a truncated or duplicated one.
+                if (s.startsWith("本店已拼") || s.startsWith("全店总售")) return null
                 val exact = Glossary.translate(s)
                 if (exact != null && !Glossary.hasCjk(exact) && s.startsWith("已售")) {
                     return SearchCaption(s, true, listOf(Part(s, exact)))
                 }
                 if (s.none { it.isDigit() }) {
-                    if (s == "本店已拼" || s == "全店总售") return null
                     return SearchCaption(s, true, listOf(part(s)))
                 }
                 // Translate an unfamiliar counter's wording once. Keep the exact
@@ -79,7 +114,8 @@ internal class SearchCaption private constructor(
                     return null
                 }
                 val (prefix, digits, unit, plus, pieces) = m.destructured
-                if (Glossary.cjkCount(prefix) < 2 || prefix.last() !in '\u4E00'..'\u9FFF') return null
+                if (incompleteCounter.matches(prefix) || Glossary.cjkCount(prefix) < 2 ||
+                    prefix.last() !in '\u4E00'..'\u9FFF') return null
                 if (unit.isEmpty() && digits.any { !it.isDigit() }) return null
                 val number = if (unit == "万") {
                     BigDecimal(digits.replace(',', '.')).movePointRight(4).stripTrailingZeros().toPlainString()

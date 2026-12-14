@@ -94,11 +94,7 @@ class OverlayView(context: Context) : View(context) {
                 item.drawRect = old.drawRect
                 item.truncated = old.truncated
             } else if (text != null) {
-                var normal = fit(item, text)
-                if (normal.truncated && item.key.startsWith("ocr:")) {
-                    val narrow = SearchBadgeOcrPolicy.narrowRussian(text)
-                    if (narrow != text) normal = fit(item, narrow)
-                }
+                val normal = fit(item, text)
                 if (item.expanded) {
                     val full = fitExpanded(item, text, normal.layout.paint.textSize)
                     item.layout = full.layout

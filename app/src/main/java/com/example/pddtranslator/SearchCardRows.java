@@ -42,6 +42,79 @@ final class SearchCardRows {
         return (color >> 16 & 255) > 222 && (color >> 8 & 255) > 222 && (color & 255) > 222;
     }
 
+    private static boolean green(int color) {
+        int r = color >> 16 & 255, g = color >> 8 & 255, b = color & 255;
+        return g > 105 && g - r > 35 && g - b > 30;
+    }
+
+    // The filled price, clock and pay-later icons are much denser than
+    // character strokes. Mask only their ink on the temporary OCR sheet.
+    static int iconCenter(int[] pixels, Band band) {
+        if (band.sales) return -1;
+        int first = -1, last = -1, dense = 0, ink = 0;
+        for (int x = band.left; x < band.right; x++) {
+            int count = 0;
+            for (int y = band.top; y < band.bottom; y++) {
+                int color = pixels[y * WIDTH + x];
+                if (red(color) || green(color)) count++;
+            }
+            if (count >= 8) {
+                if (first < 0) first = x;
+                last = x;
+                dense++;
+                ink += count;
+            } else if (first >= 0 && x - last > 1) {
+                int width = last - first + 1;
+                // Require a compact, filled run with room for text to its right.
+                if (dense >= 12 && width <= 21 && ink >= 11 * dense &&
+                        last + 28 < band.right) {
+                    return (first + last + 1) / 2;
+                }
+                first = -1;
+                dense = ink = 0;
+            }
+        }
+        return -1;
+    }
+
+    static final class TopButton {
+        final int x, y;
+        TopButton(int x, int y) { this.x = x; this.y = y; }
+    }
+
+    // The floating "顶部" button can hide the decimal point and 万 while
+    // leaving a plausible-looking, but wrong, integer. Locate its actual
+    // dark chevron on white instead of blacklisting the last row.
+    static TopButton topButton(int[] pixels, int height) {
+        for (int y = height * 3 / 4; y < height - 36; y++) {
+            for (int x = WIDTH - 92; x <= WIDTH - 29; x++) {
+                int tip = y * WIDTH + x;
+                if (!dark(pixels[tip]) || !light(pixels[tip - 3 * WIDTH])) continue;
+                int hits = 0;
+                for (int d = 2; d <= 11; d++) {
+                    int mid = tip + d * WIDTH;
+                    if (light(pixels[mid]) && darkNear(pixels, mid - d) &&
+                            darkNear(pixels, mid + d)) hits++;
+                }
+                if (hits < 8) continue;
+                int white = 0;
+                for (int d = -18; d <= 18; d++) {
+                    if (light(pixels[tip + 15 * WIDTH + d])) white++;
+                }
+                if (white >= 33) return new TopButton(x, y + 17);
+            }
+        }
+        return null;
+    }
+
+    private static boolean dark(int color) {
+        return (color >> 16 & 255) < 180 && (color >> 8 & 255) < 180 && (color & 255) < 180;
+    }
+
+    private static boolean darkNear(int[] pixels, int i) {
+        return dark(pixels[i]) || dark(pixels[i - 1]) || dark(pixels[i + 1]);
+    }
+
     // A price line has red ink at the left, grey ink to the right and a
     // predominantly white background. A second red price belongs to another tile.
     private static boolean priceLine(int[] pixels, int offset) {

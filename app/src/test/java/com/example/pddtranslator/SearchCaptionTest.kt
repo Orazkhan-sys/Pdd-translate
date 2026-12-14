@@ -30,6 +30,55 @@ class SearchCaptionTest {
         )) assertEquals(expected, read(text, Band.SALES).render { error("Unexpected lookup") })
     }
 
+    @Test fun sameBadgeAfterScrollUsesOneWordingDespiteIconsAndDifferentSplits() {
+        val cases = listOf(
+            "−10 ¥ · Скоро дороже" to listOf("¥ 立减10元 即将恢复原价", "8立减10元即将恢复原价",
+                "Ｓ立减１０元 · 即將恢復原價", "立减10元即将恢复原价"),
+            "Лучше 95% · Осталось 15 шт." to listOf("好评超95%同款 ⏰ 仅剩15件",
+                "好评率超９５％同款 0仅剩１５件", "好评超95%同款仅剩15件"),
+            "Лучше 94% · −5 ¥" to listOf("好评超94%同款 ¥ 立减5元", "好評超94%同款8立减5元"),
+            "Лучше 99% · Скоро дороже" to listOf("好评超99%同款 即将恢复原价",
+                "好评超99%同款·即将恢复原价"),
+            "Оплата потом" to listOf("先用后付", "先用 后付")
+        )
+        for ((expected, variants) in cases) {
+            val canonical = read(variants.first()).source
+            for (input in variants) {
+                val label = read(input)
+                assertEquals(input, canonical, label.source)
+                assertTrue(input, label.modelInputs.isEmpty())
+                assertEquals(input, expected, label.display { error("Unexpected model lookup") })
+            }
+            val split = SearchCaption.joinRow(canonical.map { it.toString() }, Band.PROMO)
+            assertEquals(expected, split?.display { error("Unexpected model lookup") })
+            val accessible = requireNotNull(SearchBadgeOcrPolicy.compactRussian(canonical))
+            assertEquals(expected, SearchBadgeOcrPolicy.narrowRussian(accessible))
+        }
+    }
+
+    @Test fun salesFragmentsKeepTheDecimalUnitAndPlusWithoutGuessingLostDigits() {
+        val split = SearchCaption.joinRow(listOf("本店己拚13", ".", "2", "万", "＋"), Band.SALES)
+        assertEquals("Купили: 132 тыс.+", split?.display { error("Unexpected model lookup") })
+        assertEquals("Купили: 85 тыс.", read("本店已拼8.5万", Band.SALES).display { null })
+        assertEquals("Купили: 15+", read("本店已拼15+", Band.SALES).display { null })
+        for (s in listOf("本店8.5万", "本店已拼13.2", "本店已拼13.", "本店已拼", "全店总售")) {
+            assertNull(s, SearchCaption.read(s, Band.SALES))
+        }
+        assertNull(SearchCaption.joinRow(listOf("本店已拼13", ".2"), Band.SALES))
+        assertNull(SearchCaption.joinRow(listOf("本店已拼13", ".2万+"), Band.UNVERIFIED))
+        assertNull(SearchCaption.joinRow(listOf("本店已拼13", "本店已拼15"), Band.SALES))
+    }
+
+    @Test fun iconCleanupDoesNotRemoveAConditionOrOpenFullFrameTranslation() {
+        assertEquals("满8立减2元", read("满8立减2元").source)
+        assertEquals("首件立减5元", read("首件立减5元").source)
+        assertEquals("−8 ¥", read("立减8元").display { null })
+        assertNull(SearchCaption.read("8立减10元", Band.UNVERIFIED))
+        assertNull(SearchCaption.joinRow(listOf("新品", "抢购"), Band.PROMO))
+        assertEquals("−7 ¥ · Скоро дороже",
+            SearchCaption.joinRow(listOf("立减7元", "即将恢复原价"), Band.PROMO)?.display { null })
+    }
+
     @Test fun previouslyUnlistedPromoRepaintsFromCacheAfterTheModelCompletes() {
         val label = read("新品限时抢购")
         assertEquals(listOf("新品限时抢购"), label.modelInputs)

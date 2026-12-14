@@ -69,7 +69,8 @@ internal class SearchBadgeOcr {
                         useStyles: Boolean): Result {
         val found = ArrayList<Found>()
         val unmatched = ArrayList<Rect>()
-        var chineseLines = 0
+        val lines = text.textBlocks.flatMap { it.lines }
+        val chineseLines = lines.count { Glossary.hasCjk(it.text) }
         var matched = 0
         var lightMatches = 0
         val half = bitmap.width / 2
@@ -77,8 +78,8 @@ internal class SearchBadgeOcr {
             SearchBadgeOcrPolicy.isMetadataSized(r.left, r.top, r.right, r.bottom,
                 bitmap.width, bitmap.height, density) && onLightMetadata(bitmap, r, density)
 
-        fun accept(area: Rect, source: String): Boolean {
-            val caption = SearchCaption.read(source, input.bandFor(area)) ?: return false
+        fun accept(area: Rect, parsed: SearchCaption?): Boolean {
+            val caption = parsed ?: return false
             matched++
             val r = input.screenRect(area, caption.sales) ?: return false
             if (!eligible(r)) return false
@@ -95,25 +96,51 @@ internal class SearchBadgeOcr {
             return true
         }
 
-        for (block in text.textBlocks) for (line in block.lines) {
-            if (found.size >= 32) break
-            if (!Glossary.hasCjk(line.text)) continue
-            chineseLines++
-            val area = line.boundingBox
-            // Prefer the full line, especially when ML Kit splits off a decimal
-            // point, a trailing 万 or a plus sign into a separate element.
-            if (area != null && accept(area, line.text)) continue
+        fun markUnmatched(area: Rect) {
+            if (unmatched.size >= 40) return
+            input.screenRect(area)?.takeIf { eligible(it) }?.let { unmatched.add(it) }
+        }
 
-            val parts = line.elements.filter { it.boundingBox != null }
-            var accepted = false
-            for (run in SearchBadgeOcrPolicy.findRuns(parts.map { it.text })) {
-                val region = Rect(parts[run.first].boundingBox!!)
-                for (index in run.first + 1..run.last) region.union(parts[index].boundingBox!!)
-                if (accept(region, run.source)) accepted = true
-                if (found.size >= 32) break
+        // ML Kit can split one strip across blocks. Reassemble only within
+        // the same tile, in screen order, before considering individual lines.
+        val groups = lines.groupBy { line -> line.boundingBox?.let(input::tileIndex) ?: -1 }
+        for ((tile, group) in groups) {
+            if (found.size >= 32) break
+            if (tile >= 0 && group.size > 1) {
+                val sorted = group.sortedBy { it.boundingBox!!.left }
+                val row = Rect(sorted.first().boundingBox!!)
+                for (line in sorted.drop(1)) row.union(line.boundingBox!!)
+                val band = input.bandFor(row)
+                val aligned = sorted.zipWithNext().all { (a, b) ->
+                    val left = a.boundingBox!!
+                    val right = b.boundingBox!!
+                    left.right <= right.left + 4 && left.top < right.bottom && right.top < left.bottom
+                }
+                if (aligned && accept(row, SearchCaption.joinRow(sorted.map { it.text }, band))) continue
+                if (band == SearchCaption.Band.SALES) {
+                    // A prefix such as 本店已拼13 must not hide a detached ".2万+".
+                    markUnmatched(row)
+                    continue
+                }
             }
-            if (!accepted && area != null && unmatched.size < 40) {
-                input.screenRect(area)?.takeIf { eligible(it) }?.let { unmatched.add(it) }
+            for (line in group) {
+                if (found.size >= 32) break
+                if (!Glossary.hasCjk(line.text)) continue
+                val area = line.boundingBox
+                val band = area?.let(input::bandFor) ?: SearchCaption.Band.UNVERIFIED
+                if (area != null && accept(area, SearchCaption.read(line.text, band))) continue
+
+                var accepted = false
+                if (band != SearchCaption.Band.SALES) {
+                    val parts = line.elements.filter { it.boundingBox != null }
+                    for (run in SearchBadgeOcrPolicy.findRuns(parts.map { it.text })) {
+                        val region = Rect(parts[run.first].boundingBox!!)
+                        for (index in run.first + 1..run.last) region.union(parts[index].boundingBox!!)
+                        if (accept(region, SearchCaption.read(run.source, input.bandFor(region)))) accepted = true
+                        if (found.size >= 32) break
+                    }
+                }
+                if (!accepted && area != null) markUnmatched(area)
             }
         }
         return Result(found, chineseLines, matched, lightMatches, unmatched, input.counterRows)
