@@ -65,9 +65,7 @@ object Glossary {
         "支付宝" to "Alipay",
         "拼多多" to "Pinduoduo",
         // Small search-result captions frequently rendered outside Accessibility.
-        "未发货可秒退" to "До отправки — быстрый возврат",
         "正品发票" to "Оригинал с чеком",
-        "先用后付" to "Сначала пользуйтесь, потом платите",
         "即将恢复原价" to "Скоро прежняя цена",
         "厂家直销" to "Напрямую от производителя",
         "极速发货" to "Быстрая отправка",
