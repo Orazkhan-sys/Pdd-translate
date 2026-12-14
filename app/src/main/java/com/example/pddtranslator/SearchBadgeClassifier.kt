@@ -7,7 +7,7 @@ package com.example.pddtranslator
 object SearchBadgeClassifier {
     private val spacing = Regex("[\\s\\u00a0\\u200b\\u200c\\u200d]+")
     private val ranking = Regex("""^好评(?:率)?超[0-9]{1,3}%同款(?:(?:鲜)?立减[0-9]+元|即将恢复原价)?$""")
-    private val purchases = Regex("""^本店已拼[0-9]+(?:[.,][0-9]+)?万\\+?$""")
+    private val purchases = Regex("""^本店已拼[0-9]+(?:[.,][0-9]+)?万\+?$""")
 
     fun isWholeBadge(raw: String): Boolean {
         val compact = raw.replace(spacing, "").replace('％', '%').trim()
