@@ -1176,12 +1176,15 @@ class TranslatorService : AccessibilityService() {
                                 "; OCR без перевода: " + ocrUnmatchedRects.size
                             lastFrameHash = 0
                             paintCachedTranslations(force = true)
+                            // Resume optional style sampling after OCR's temporary screenshot.
+                            ensureStyles()
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
                         ocrInFlight = false
                         ocrState = "Android отклонил снимок (код $errorCode)"
+                        ensureStyles()
                     }
                 })
         } catch (_: Exception) {
