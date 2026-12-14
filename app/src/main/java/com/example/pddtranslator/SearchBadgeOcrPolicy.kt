@@ -25,6 +25,27 @@ object SearchBadgeOcrPolicy {
         return Glossary.translate(s)
     }
 
+    private val ranking = Regex("""^好评(?:率)?超([0-9]{1,3})%同款(?:(?:鲜)?立减([0-9]+)元|即将恢复原价)?$""")
+
+    /** Compact Russian wording that fits below a product tile. */
+    fun compactRussian(raw: String): String? {
+        val s = normalize(raw)
+        val fallback = translationFor(s) ?: return null
+        ranking.matchEntire(s)?.let { m ->
+            val prefix = "Лучше " + m.groupValues[1] + "% аналогов"
+            return when {
+                m.groupValues[2].isNotEmpty() ->
+                    prefix + " · −" + m.groupValues[2] + " ¥"
+                s.endsWith("即将恢复原价") -> prefix + " · Цена скоро вырастет"
+                else -> prefix
+            }
+        }
+        if (s.startsWith("本店已拼")) {
+            return fallback.replace("Совместных покупок в магазине:", "Купили:")
+        }
+        return fallback
+    }
+
     /**
      * Only a search page with a visible search category/filter cue is eligible.
      * Text and full images are not stored; this is a strict trigger to avoid
