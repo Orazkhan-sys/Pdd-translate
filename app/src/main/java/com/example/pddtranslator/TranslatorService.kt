@@ -73,7 +73,8 @@ class TranslatorService : AccessibilityService() {
         val clickable: Boolean,
         val growTo: Int
     ) {
-        val key: String get() = source + "@" + rect.left + "," + rect.top
+        val key: String get() = (if (groupId == -2) "ocr:" else "") +
+            source + "@" + rect.left + "," + rect.top
         /** Same text and height means the same kind of element, so one sample serves all of them. */
         val styleKey: String get() = source + "|" + rect.height() / 6
     }
@@ -112,6 +113,8 @@ class TranslatorService : AccessibilityService() {
     private var ocrInFlight = false
     private var lastOcrAt = 0L
     private var lastOcrGeneration = -1
+    private var lastOcrSceneFingerprint = 0
+    private val ocrTick = Runnable { maybeOcr() }
     private var ocrEngine: SearchBadgeOcr? = null
     private var ocrState = "выключено"
     private var lastFrameHash = 0
@@ -222,6 +225,7 @@ class TranslatorService : AccessibilityService() {
         worker = null
         scanRunning = false
         handler.removeCallbacks(styleTick)
+        handler.removeCallbacks(ocrTick)
         handler.removeCallbacks(shotTimeout)
         shotInFlight = false
         ocrInFlight = false
@@ -314,6 +318,7 @@ class TranslatorService : AccessibilityService() {
         scanGeneration++
         expanded.clear()
         handler.removeCallbacks(paintTick)
+        handler.removeCallbacks(ocrTick)
         placements = emptyList()
         filteredDebugRects = emptyList()
         ocrPlacements = emptyList()
@@ -686,6 +691,14 @@ class TranslatorService : AccessibilityService() {
             result.searchBadgeCandidates + "; всего фраз: " + result.composed.size
         placements = result.composed
         filteredDebugRects = result.filteredRects
+        // A content update can change the product grid without changing windowId.
+        // Never reuse OCR rectangles from a different confirmed scene.
+        val fingerprint = result.anchors.hashCode()
+        if (fingerprint != lastOcrSceneFingerprint) {
+            lastOcrSceneFingerprint = fingerprint
+            lastOcrGeneration = -1
+            ocrPlacements = emptyList()
+        }
         // Only the search category + sorting controls qualify this screen for
         // screenshot OCR. Checkout, chats and individual product pages are excluded.
         val header = result.rows.filter {
@@ -746,8 +759,9 @@ class TranslatorService : AccessibilityService() {
             // The IME is a separate window above the Pinduoduo application.
             // Do not draw even partially clipped old labels over its keys.
             if (keyboardBottom > 0 && placement.rect.bottom > keyboardBottom) continue
-            val translation = translator?.lookup(placement.source)
-                ?: Glossary.translate(placement.source)
+            val translation = if (placement.groupId == -2)
+                SearchBadgeOcrPolicy.compactRussian(placement.source)
+                else translator?.lookup(placement.source) ?: Glossary.translate(placement.source)
             if (translation == null) {
                 // A pending/unsupported translation was invisible to the old
                 // red-outline mode. Show it in debug even before ML Kit fails.
@@ -1048,11 +1062,21 @@ class TranslatorService : AccessibilityService() {
             ocrState = "экран не определён как поисковая выдача"
             return
         }
-        if (ocrInFlight || shotInFlight || touchActive || translator == null) return
+        if (ocrInFlight || touchActive || translator == null) return
+        if (shotInFlight) {
+            handler.removeCallbacks(ocrTick)
+            handler.postDelayed(ocrTick, SHOT_MIN_GAP_MS)
+            return
+        }
         if (!frameGuard.hasAcceptedScene()) return
         val screen = resources.displayMetrics
         if (inputMethodVisibleBottom() < screen.heightPixels * 0.95f) return
-        if (now() - lastMovementAt < 300L) return
+        val settle = 300L - (now() - lastMovementAt)
+        if (settle > 0L) {
+            handler.removeCallbacks(ocrTick)
+            handler.postDelayed(ocrTick, settle)
+            return
+        }
         if (lastOcrAt > 0L && now() - lastOcrAt < OCR_MIN_GAP_MS) return
         if (lastOcrGeneration == scanGeneration) return
 
@@ -1104,7 +1128,12 @@ class TranslatorService : AccessibilityService() {
                             if (generation != scanGeneration ||
                                 !isConsentedTargetWindow(expectedWindow) || !ocrSearchPage ||
                                 !prefs().getBoolean("ocr_badges", false) ||
-                                translator == null) return@scan
+                                translator == null) {
+                                if (ocrSearchPage && translator != null) {
+                                    handler.postDelayed(ocrTick, 350L)
+                                }
+                                return@scan
+                            }
                             val scaleX = screen.widthPixels.toFloat() / width
                             val scaleY = screen.heightPixels.toFloat() / height
                             ocrPlacements = found.mapNotNull { item ->
@@ -1114,7 +1143,7 @@ class TranslatorService : AccessibilityService() {
                                     (item.rect.right * scaleX).toInt(),
                                     (item.rect.bottom * scaleY).toInt()
                                 )
-                                if (rect.isEmpty || Glossary.translate(item.source) == null) null
+                                if (rect.isEmpty() || SearchBadgeOcrPolicy.compactRussian(item.source) == null) null
                                 else Placement(rect, item.source, -2, true, false, rect.bottom)
                             }
                             // The screenshot is already gone. Keep only tiny texts
