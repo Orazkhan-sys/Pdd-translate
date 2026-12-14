@@ -13,6 +13,12 @@ import com.google.mlkit.vision.text.TextRecognition
  */
 class SearchBadgeOcr {
     data class Found(val rect: Rect, val source: String)
+    data class Result(
+        val found: List<Found>,
+        val chineseLines: Int,
+        val patternMatches: Int,
+        val brightMatches: Int
+    )
     private val client = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
 
     /**
@@ -39,34 +45,40 @@ class SearchBadgeOcr {
         return bright >= checked * 7 / 10
     }
 
-    fun scan(bitmap: Bitmap, density: Float, callback: (List<Found>) -> Unit) {
+    fun scan(bitmap: Bitmap, density: Float, callback: (Result) -> Unit) {
         try {
             val task = client.process(InputImage.fromBitmap(bitmap, 0))
             task.addOnSuccessListener { result ->
                 val found = ArrayList<Found>()
                 val seen = HashSet<String>()
+                var chineseLines = 0
+                var matched = 0
+                var bright = 0
                 for (block in result.textBlocks) for (line in block.lines) {
+                    if (Glossary.hasCjk(line.text)) chineseLines++
                     val box = line.boundingBox ?: continue
                     val translation = SearchBadgeOcrPolicy.translationFor(line.text) ?: continue
                     if (translation.isBlank()) continue
+                    matched++
                     if (!SearchBadgeOcrPolicy.isMetadataSized(box.left, box.top, box.right,
                             box.bottom, bitmap.width, bitmap.height, density)) continue
                     if (!brightBackground(bitmap, box, density)) continue
+                    bright++
                     val source = SearchBadgeOcrPolicy.normalize(line.text)
                     val key = box.left / 4 to box.top / 4
                     if (!seen.add("$key:$source")) continue
                     found.add(Found(Rect(box), source))
                     if (found.size >= 30) break
                 }
-                callback(found)
+                callback(Result(found, chineseLines, matched, bright))
             }.addOnFailureListener {
-                callback(emptyList())
+                callback(Result(emptyList(), 0, 0, 0))
             }.addOnCompleteListener {
                 bitmap.recycle()
             }
         } catch (_: Exception) {
             bitmap.recycle()
-            callback(emptyList())
+            callback(Result(emptyList(), 0, 0, 0))
         }
     }
 
